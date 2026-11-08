@@ -425,3 +425,12 @@ def test_whitespace_match_is_skipped_and_reference_notes_say_so():
     assert "inspect crashes on this sample" in notes
     assert "give ERROR only if no valid match remains" in notes
     assert "the same outcome inspect gives" not in notes
+
+
+@pytest.mark.parametrize("names", [["gpt-4o", "gpt5.5"], ["gpt5.5"]])
+def test_cli_rejects_unknown_judge_names(items, responses, tmp_path, capsys, names):
+    """Round-3 review #4: a typo used to be ignored if another name matched."""
+    with pytest.raises(SystemExit):
+        judge_main(cli_args(items, responses, tmp_path) + ["--judges", *names])
+    assert "unknown judge" in capsys.readouterr().err
+    assert not (tmp_path / "j.jsonl").exists()

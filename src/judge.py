@@ -280,8 +280,8 @@ def main(argv=None):
         keep = list(dict.fromkeys(r["item_id"] for r in responses))[:args.n_items]
         responses = [r for r in responses if r["item_id"] in keep]
     judges = [j for j in cfg["judges"] if not args.judges or j["name"] in args.judges]
-    if not judges:
-        parser.error(f"no judges matched {args.judges}")
+    if args.judges and len(judges) != len(set(args.judges)):
+        parser.error(f"unknown judge in {args.judges}")
 
     store = Store(args.judgments)
     for judge in judges:
