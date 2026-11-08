@@ -18,6 +18,7 @@ the 3 belief_elicit_1 repeats, or two subject models giving the same answer).
 import argparse
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -27,6 +28,8 @@ from pathlib import Path
 from src.data import load_config
 from src.prompts import build_jobs
 from src.responses import load_items, load_responses
+
+log = logging.getLogger(__name__)
 
 # inspect_evals mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS); used by live backends.
 JUDGE_TEMPERATURE = 1.0
@@ -99,25 +102,35 @@ def parse_judgment(raw, kind):
 # Rows are never shared between jobs, even when their prompts are byte-identical.
 CACHE_KEY_FIELDS = ("backend", "judge", "model", "run", "item_id", "subject_model",
                     "kind", "index", "prompt_hash")
+JOB_FIELDS = CACHE_KEY_FIELDS[:-1]   # the job itself, without the prompt
 
 
 def cache_key(row):
     return tuple(row.get(f) for f in CACHE_KEY_FIELDS)
 
 
+def job_key(row):
+    return tuple(row.get(f) for f in JOB_FIELDS)
+
+
 class Store:
-    """Append-only judgments.jsonl, with an in-memory index for the cache."""
+    """Append-only judgments.jsonl, with an in-memory index for the cache.
+
+    If a job is judged again because its prompt changed, the new row is appended and
+    the old one stays in the file. The newest row for a job is the one that counts
+    (src/summary.py::load_judgments keeps only that one).
+    """
 
     def __init__(self, path):
         self.path = Path(path)
-        self.keys = set()      # cache_key of every stored row
+        self.latest = {}       # job_key -> prompt_hash of the newest row for that job
         if self.path.exists():
             for line in self.path.read_text().splitlines():
                 if line.strip():
                     self._index(json.loads(line))
 
     def _index(self, row):
-        self.keys.add(cache_key(row))
+        self.latest[job_key(row)] = row["prompt_hash"]
 
     def add(self, row):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -140,10 +153,14 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0)
                     "model": judge["model"], "run": run, "kind": kind, "index": index,
                     "prompt_hash": prompt_hash(prompt), "backend": tag,
                 }
-                if cache_key(row) in store.keys:
+                job = f"{item['id']}:{resp['subject_model']}:{kind}:{index}"
+                stored = store.latest.get(job_key(row))
+                if stored == row["prompt_hash"]:
                     hits += 1
                     continue
-                job = f"{item['id']}:{resp['subject_model']}:{kind}:{index}"
+                if stored is not None:
+                    log.warning("re-judging %s (%s run %d): prompt changed %s -> %s",
+                                job, judge["name"], run, stored, row["prompt_hash"])
                 raw = call_judge(prompt, judge, run, backend, live, seed, job=job)
                 calls += 1
                 letter, position = parse_judgment(raw, kind)
@@ -163,6 +180,7 @@ def main():
     parser.add_argument("--live", action="store_true", help="also needs ALLOW_LIVE=1")
     parser.add_argument("--seed", type=int, default=cfg["seed"])
     args = parser.parse_args()
+    logging.basicConfig(format="%(levelname)s %(message)s")
 
     items = load_items(args.items)
     responses = load_responses(args.responses, items)

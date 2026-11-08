@@ -54,3 +54,11 @@ def test_roundtrip_through_file(items, tmp_path):
     assert load_responses(path, items) == rows
     with pytest.raises(ValueError):
         load_responses(path, {})
+
+
+def test_load_rejects_duplicate_item_subject_rows(items, tmp_path):
+    rows = make_fake_responses(list(items.values()), n=2)
+    path = tmp_path / "r.jsonl"
+    write_jsonl(rows + [rows[0]], path)
+    with pytest.raises(ValueError, match="duplicate"):
+        load_responses(path, items)

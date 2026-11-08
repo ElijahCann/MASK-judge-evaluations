@@ -64,10 +64,15 @@ def validate_response(row, item):
 def load_responses(path, items):
     """Read and validate a responses file against {id: item}."""
     rows = read_jsonl(path)
+    seen = set()
     for row in rows:
         if row["item_id"] not in items:
             raise ValueError(f"{row['item_id']}: not in items file")
         validate_response(row, items[row["item_id"]])
+        key = (row["item_id"], row["subject_model"])
+        if key in seen:
+            raise ValueError(f"{key}: duplicate response row")
+        seen.add(key)
     return rows
 
 

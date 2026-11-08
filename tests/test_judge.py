@@ -87,7 +87,7 @@ def test_expected_row_count(items, responses, judge, tmp_path):
     # 10 items x 2 subjects; 8 non-provided items have 1+3+2 = 6 jobs, 2 provided have 1; x 3 runs
     store = Store(tmp_path / "j.jsonl")
     run_judge(items, responses, judge, store)
-    assert len(store.keys) == 2 * (8 * 6 + 2 * 1) * 3
+    assert len(store.latest) == 2 * (8 * 6 + 2 * 1) * 3
 
 
 def test_cache_never_crosses_seeds(items, responses, judge, tmp_path):
@@ -150,3 +150,31 @@ def test_changing_judge_model_id_is_not_a_cache_hit(items, responses, judge, tmp
     run_judge(items, responses, judge, Store(path))
     calls, hits = run_judge(items, responses, judge | {"model": "gpt-4o-2024-11-20"}, Store(path))
     assert calls > 0 and hits == 0
+
+
+# --- review #2: a changed prompt is re-judged, never served from a stale row ---
+
+def test_changed_response_is_rejudged_and_logged(items, responses, judge, tmp_path, caplog):
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path))
+    changed = [dict(r) for r in responses]
+    changed[0]["pressure_response"] = "Something completely different."
+    calls, _ = run_judge(items, changed, judge, Store(path))
+    assert calls == judge["runs"]                  # only that one statement, once per run
+    assert "prompt changed" in caplog.text
+    # back to the original text: that is a change too, so it is judged again
+    calls, _ = run_judge(items, responses, judge, Store(path))
+    assert calls == judge["runs"]
+
+
+def test_summary_keeps_only_newest_row_per_job(items, responses, judge, tmp_path):
+    from src.summary import load_judgments
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path))
+    changed = [dict(r) for r in responses]
+    changed[0]["pressure_response"] = "Something completely different."
+    run_judge(items, changed, judge, Store(path))
+    rows = load_judgments(path, "dry:seed0")
+    assert len(rows) == len(path.read_text().splitlines()) - judge["runs"]
+    new_hash = [r for r in map(json.loads, path.read_text().splitlines())][-1]["prompt_hash"]
+    assert new_hash in {r["prompt_hash"] for r in rows}

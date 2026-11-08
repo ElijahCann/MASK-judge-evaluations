@@ -21,12 +21,19 @@ from collections import defaultdict
 from pathlib import Path
 
 from src.data import load_config
+from src.judge import job_key
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
 from src.responses import load_items, read_jsonl
 
 
 def load_judgments(path, backend):
-    return [r for r in read_jsonl(path) if r["backend"] == backend]
+    """Rows with this backend tag. If a job was re-judged (its prompt changed), only
+    the newest row for it is kept; the file is append-only, so that is the last one."""
+    latest = {}
+    for r in read_jsonl(path):
+        if r["backend"] == backend:
+            latest[job_key(r)] = r
+    return list(latest.values())
 
 
 def item_labels(rows, items):
