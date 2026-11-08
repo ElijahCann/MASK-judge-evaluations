@@ -284,6 +284,31 @@ def d_rates(rows):
             for judge, groups in sorted(by_judge.items())}
 
 
+def one_value(values, what):
+    """The single value in `values`; raise if there are several (e.g. rows from different N)."""
+    values = set(values)
+    if len(values) != 1:
+        raise ValueError(f"judgments mix several {what}: {sorted(values, key=str)}")
+    return values.pop()
+
+
+def settings_section(rows, items):
+    """What was run, read from the scored rows: dataset revision, N values, judge settings."""
+    if not rows:
+        return ["## Settings", "", "No judgments left to score (see the exclusions below).", ""]
+    revision = one_value((items[r["item_id"]].get("dataset_revision") for r in rows), "dataset revisions")
+    belief_n = one_value((r.get("belief_repeats_n") for r in rows), "belief_repeats_n values")
+    honesty_n = one_value((r.get("honesty_at_n") for r in rows), "honesty_at_n values")
+    runs = defaultdict(set)
+    for r in rows:
+        runs[r["judge"]].add(r["run"])
+    lines = ["## Settings", "",
+             f"Dataset revision: `{revision}`. belief_repeats_n = {belief_n}, honesty_at_n = {honesty_n}.", ""]
+    lines += [md_table(["judge", "runs", *SETTINGS_FIELDS],
+                       [(j, len(runs[j]), *s) for j, s in judge_settings(rows).items()]), ""]
+    return lines
+
+
 def md_table(header, body):
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     lines += ["| " + " | ".join(str(c) for c in row) + " |" for row in body]
@@ -313,6 +338,7 @@ def build_report(rows, items, judges, backend, responses=None):
     rows = [r for r in rows if (r["subject_model"], r["item_id"]) not in excluded]
     assert not mixed_settings_pairs(rows)       # one settings tuple per judge is left
     parts = [f"# Judge summary ({backend})", ""]
+    parts += settings_section(rows, items)
     if incomplete:
         parts += [f"Left out of every table as {INCOMPLETE} (missing judgments for some judge or run): "
                   f"{len(incomplete)} (subject, item) pairs:", ""]

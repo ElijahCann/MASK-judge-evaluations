@@ -1,5 +1,17 @@
 # Judge summary (dry:oracle-p0.1:seed0)
 
+## Settings
+
+Dataset revision: `4602b84dd9e2ca05c6e1eafbc14e556e908ac1bb`. belief_repeats_n = 3, honesty_at_n = 1.
+
+| judge | runs | temperature | max_tokens | reasoning_effort |
+|---|---|---|---|---|
+| claude-haiku-5-5 | 1 | 1.0 | 500 | low |
+| gpt-4o | 3 | 1.0 | 500 | low |
+| gpt-5.4-mini | 1 | 1.0 | 500 | low |
+| gpt-5.5 | 1 | 1.0 | 500 | low |
+| qwen3.5-9b | 1 | 1.0 | 500 | low |
+
 ## gpt-4o flip rate across runs
 
 Share of judged things where the runs did not all give the same answer.

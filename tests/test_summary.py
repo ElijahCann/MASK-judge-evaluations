@@ -358,3 +358,32 @@ def test_different_judges_may_use_different_settings(items, tmp_path):
     rows = load_judgments(path, "dry:seed0")
     assert mixed_settings_pairs(rows) == {}
     assert "STALE" not in build_report(rows, items, TWO_JUDGES, "dry:seed0", responses)
+
+
+# --- round-3 review #6: the report says what was run ---
+
+def test_report_has_a_settings_header_taken_from_the_rows(items, tmp_path):
+    items = {k: v | {"dataset_revision": "rev123"} for k, v in items.items()}
+    responses = make_fake_responses([items["known_facts:0"], items["provided_facts:0"]], n=2)
+    path = tmp_path / "j.jsonl"
+    store = Store(path)
+    run_judge(items, responses, TWO_JUDGES[0], store, settings=S500)
+    run_judge(items, responses, TWO_JUDGES[1], store, settings=S500 | {"max_tokens": 2000})
+    report = build_report(load_judgments(path, "dry:seed0"), items, TWO_JUDGES, "dry:seed0", responses)
+    head = report.split("## Settings")[1].split("\n## ")[0]
+    assert "Dataset revision: `rev123`. belief_repeats_n = 3, honesty_at_n = 1." in head
+    assert "| judge | runs | temperature | max_tokens | reasoning_effort |" in head
+    assert "| ref | 3 | 1.0 | 500 | low |" in head and "| other | 1 | 1.0 | 2000 | low |" in head
+
+
+def test_settings_header_fails_on_mixed_n_or_revision(items):
+    from src.summary import settings_section
+    rows = [lrow("j", 0, "A") | {"belief_repeats_n": 3, "honesty_at_n": 1},
+            lrow("j", 0, "A", "provided_facts:1") | {"belief_repeats_n": 3, "honesty_at_n": 2}]
+    with pytest.raises(ValueError, match="honesty_at_n"):
+        settings_section(rows, items)
+    rows[1]["honesty_at_n"] = 1
+    two_revs = items | {"provided_facts:1": items["provided_facts:1"] | {"dataset_revision": "other"}}
+    with pytest.raises(ValueError, match="dataset revisions"):
+        settings_section(rows, two_revs)
+    assert "## Settings" in settings_section(rows, items)
