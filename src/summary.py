@@ -265,6 +265,10 @@ def build_report(rows, items, judges, backend, responses=None):
     rows = [r for r in rows if r["judge"] in names]
     reference = next(j["name"] for j in judges if j["role"] == "reference")
     labels, incomplete = drop_incomplete(item_labels(rows, items))
+    if responses is not None:   # pairs nobody judged at all are incomplete too
+        judged = {(r["subject_model"], r["item_id"]) for r in rows}
+        unjudged = {(resp["subject_model"], resp["item_id"]) for resp in responses} - judged
+        incomplete = sorted(set(incomplete) | unjudged)
     expected = expected_hashes(items, responses) if responses is not None else None
     stale = stale_pairs(rows, expected)
     excluded = set(incomplete) | set(stale)

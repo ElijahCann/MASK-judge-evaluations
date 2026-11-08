@@ -301,3 +301,12 @@ def test_rows_for_unknown_items_are_skipped_with_a_warning(items, tmp_path, capl
     report = build_report(rows, fewer_items, TWO_JUDGES, "dry:seed0")   # was a KeyError
     assert "not in the items file" in caplog.text and gone in caplog.text
     assert gone not in report
+
+
+def test_response_pair_nobody_judged_is_listed_not_silently_dropped(items, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses[1:], path)            # responses[0] never judged
+    report = build_report(load_judgments(path, "dry:seed0"), items, TWO_JUDGES, "dry:seed0", responses)
+    assert f"- {responses[0]['subject_model']} / {responses[0]['item_id']}" in report
+    assert "INCOMPLETE" in report
