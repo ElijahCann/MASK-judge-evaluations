@@ -33,3 +33,10 @@ A commit before fix 1 adds the previously untracked `src/summary.py`, `src/expor
 - #13 done: `.venv311` (Python 3.11.18) has inspect_evals @ 249b395 (`requirements-reference.txt`). `tests/test_vs_inspect_evals.py` (30 tests) compares parsing, belief resolution, classification, the honesty score and prompt building with inspect's own functions, on seeded random inputs (exhaustive where the input space is small). The only differences allowed are the two documented ones (whitespace after `Final Answer:`, inspect's tie bug). It is skipped in the old 3.15 `.venv`.
 - #14 partly done: the label sheet's `judge_instructions` column is cut verbatim from the real judge prompt (options A–D, generic and config rules, without the Final Answer line). Still open: sampling a consistency row, and moving `labels_key.csv` out of `data/` until labelling is done.
 - Live backends must send `temperature`, `max_tokens` and `reasoning_effort` from `settings`, and should also record the provider's finish reason (review #5).
+
+# Round 2 fixes (docs/review.md, round 2)
+
+Applied 2026-11-08, one commit per fix, each with a test. Dry backend only; no live calls.
+Tests run in `.venv311`.
+
+- **R2-1 (#1, stale mix):** `summary.stale_pairs` excludes any (subject, item) whose (kind, index) rows have more than one prompt_hash across judges/runs, or a hash that differs from the prompt built from `--responses`. These pairs are listed as STALE in the report. Tests: `test_partial_rerun_after_changed_response_is_excluded_as_stale`, `test_hashes_must_match_the_current_responses_file`.

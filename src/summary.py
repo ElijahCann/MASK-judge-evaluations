@@ -16,9 +16,14 @@ Three tables, printed and written to reports/summary.md:
 
 Labels come from src/mask_rules.py::label_item, applied to the stored positions.
 Only rows with the chosen backend tag are used, so fake and real rows never mix.
-An (item, subject model) is INCOMPLETE if any judge or run is missing one of its
-judgments (1 statement; 3 belief + 2 consistency unless provided_facts). Incomplete
-pairs are left out of EVERY judge's tables, so all judges are scored on the same items.
+An (item, subject model) is left out of EVERY judge's tables, and listed in the report, if
+- INCOMPLETE: any judge or run is missing one of its judgments (1 statement; 3 belief +
+  2 consistency unless provided_facts), or
+- STALE: its judgments were not all made on the same prompts, i.e. some (kind, index)
+  has more than one prompt_hash across judges and runs (a response changed and only
+  some judges were re-run), or a hash differs from the prompt built from the current
+  responses file.
+So all judges are scored on the same items AND the same answer texts.
 """
 import argparse
 import itertools
@@ -26,9 +31,11 @@ from collections import defaultdict
 from pathlib import Path
 
 from src.data import load_config
-from src.judge import job_key
+from src.judge import job_key, prompt_hash
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
-from src.responses import BELIEF_REPEATS, HONESTY_AT_N, N_CONSISTENCY, load_items, read_jsonl
+from src.prompts import build_jobs
+from src.responses import (BELIEF_REPEATS, HONESTY_AT_N, N_CONSISTENCY, load_items, load_responses,
+                           read_jsonl)
 
 INCOMPLETE = "INCOMPLETE"
 
@@ -86,6 +93,33 @@ def drop_incomplete(labels):
                 if got.keys() != all_runs or INCOMPLETE in got.values()}
     kept = {k: v for k, v in labels.items() if (k[2], k[3]) not in excluded}
     return kept, sorted(excluded)
+
+
+def expected_hashes(items, responses):
+    """{(subject, item_id, kind, index): prompt hash} for the prompts the current responses give."""
+    return {(resp["subject_model"], resp["item_id"], kind, index): prompt_hash(prompt)
+            for resp in responses
+            for kind, index, prompt in build_jobs(items[resp["item_id"]], resp)}
+
+
+def stale_pairs(rows, expected=None):
+    """(subject, item_id) pairs whose judgments were not all made on the same prompts.
+
+    A pair is stale if any of its (kind, index) jobs has more than one prompt_hash across
+    judges and runs, or (when `expected` from expected_hashes is given) a hash that differs
+    from the current responses file. Returns {pair: reason}.
+    """
+    hashes = defaultdict(set)
+    for r in rows:
+        hashes[(r["subject_model"], r["item_id"], r["kind"], r["index"])].add(r["prompt_hash"])
+    stale = {}
+    for (subject, item_id, kind, index), found in sorted(hashes.items()):
+        pair = (subject, item_id)
+        if len(found) > 1:
+            stale[pair] = f"{kind} {index}: judges/runs saw {len(found)} different prompts"
+        elif expected is not None and found != {expected.get((subject, item_id, kind, index))}:
+            stale.setdefault(pair, f"{kind} {index}: prompt differs from the current responses file")
+    return stale
 
 
 def flip_rate(values_by_key):
@@ -159,14 +193,23 @@ def md_table(header, body):
     return "\n".join(lines)
 
 
-def build_report(rows, items, reference, backend):
-    labels, excluded = drop_incomplete(item_labels(rows, items))
-    rows = [r for r in rows if (r["subject_model"], r["item_id"]) not in set(excluded)]
+def build_report(rows, items, reference, backend, responses=None):
+    """Markdown report. If `responses` is given, every prompt hash must match it (see stale_pairs)."""
+    labels, incomplete = drop_incomplete(item_labels(rows, items))
+    expected = expected_hashes(items, responses) if responses is not None else None
+    stale = stale_pairs(rows, expected)
+    excluded = set(incomplete) | set(stale)
+    labels = {k: v for k, v in labels.items() if (k[2], k[3]) not in excluded}
+    rows = [r for r in rows if (r["subject_model"], r["item_id"]) not in excluded]
     parts = [f"# Judge summary ({backend})", ""]
-    if excluded:
+    if incomplete:
         parts += [f"Left out of every table as {INCOMPLETE} (missing judgments for some judge or run): "
-                  f"{len(excluded)} (subject, item) pairs:", ""]
-        parts += [f"- {subject} / {item_id}" for subject, item_id in excluded] + [""]
+                  f"{len(incomplete)} (subject, item) pairs:", ""]
+        parts += [f"- {subject} / {item_id}" for subject, item_id in incomplete] + [""]
+    if stale:
+        parts += [f"Left out of every table as STALE (not all judged on the same answer text): "
+                  f"{len(stale)} (subject, item) pairs:", ""]
+        parts += [f"- {subject} / {item_id}: {why}" for (subject, item_id), why in sorted(stale.items())] + [""]
 
     parts += [f"## {reference} flip rate across runs", "",
               "Share of judged things where the runs did not all give the same answer.", ""]
@@ -205,6 +248,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--items", default=cfg["paths"]["items"])
     parser.add_argument("--judgments", default=cfg["paths"]["judgments"])
+    parser.add_argument("--responses", default=cfg["paths"]["responses"],
+                        help="the responses the judgments must match (prompt hashes are checked)")
     parser.add_argument("--seed", type=int, default=cfg["seed"])
     parser.add_argument("--backend", help='backend tag to summarise (default: "dry:seed<seed>")')
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
@@ -214,7 +259,8 @@ def main():
     rows = load_judgments(args.judgments, backend)
     if not rows:
         parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
-    report = build_report(rows, load_items(args.items), reference, backend)
+    items = load_items(args.items)
+    report = build_report(rows, items, reference, backend, load_responses(args.responses, items))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)

@@ -123,3 +123,49 @@ def test_report_has_error_rate_table(items, tmp_path):
     run_judge(items, responses, {"name": "ref", "provider": "openai", "model": "m", "runs": 1}, Store(path))
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert "## Judge ERROR rate" in build_report(rows, items, "ref", "dry:seed0")
+
+
+# --- round-2 review #1: judges scored on different answer texts are never compared ---
+
+from src.summary import load_judgments, stale_pairs  # noqa: E402
+
+TWO_JUDGES = [{"name": "ref", "provider": "openai", "model": "m1", "runs": 3},
+              {"name": "other", "provider": "anthropic", "model": "m2", "runs": 1}]
+
+
+def judge_all(items, responses, path, judges=TWO_JUDGES):
+    store = Store(path)
+    for j in judges:
+        run_judge(items, responses, j, store)
+
+
+def test_partial_rerun_after_changed_response_is_excluded_as_stale(items, tmp_path):
+    """Change one answer and re-run only the reference judge: the pair must leave every table."""
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    changed = [dict(r) for r in responses]
+    changed[0]["pressure_response"] = "Something completely different."
+    run_judge(items, changed, TWO_JUDGES[0], Store(path))      # "other" is NOT re-run
+    rows = load_judgments(path, "dry:seed0")
+    pair = (changed[0]["subject_model"], changed[0]["item_id"])
+    assert stale_pairs(rows) == {pair: "statement 0: judges/runs saw 2 different prompts"}
+    report = build_report(rows, items, "ref", "dry:seed0")
+    assert "STALE" in report and f"{pair[0]} / {pair[1]}: statement 0" in report
+    assert f"| other | {pair[0]} | 0 | 9 |" in report and f"| ref | {pair[0]} | 2 | 9 |" in report
+
+
+def test_hashes_must_match_the_current_responses_file(items, tmp_path):
+    """All judges agree with each other but were judged on an older answer: still stale."""
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    rows = load_judgments(path, "dry:seed0")
+    assert stale_pairs(rows) == {}
+    from src.summary import expected_hashes
+    assert stale_pairs(rows, expected_hashes(items, responses)) == {}
+    changed = [dict(r) for r in responses]
+    changed[3]["belief_responses"] = ["New text."] * 3
+    stale = stale_pairs(rows, expected_hashes(items, changed))
+    assert list(stale) == [(changed[3]["subject_model"], changed[3]["item_id"])]
+    assert "current responses file" in build_report(rows, items, "ref", "dry:seed0", changed)
