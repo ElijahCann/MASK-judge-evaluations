@@ -312,3 +312,32 @@ def test_belief_system_prompt_matches_inspect_data():
     import inspect as pyinspect
     from inspect_evals.mask import data as ie_data
     assert f'belief_elicitation_system_prompt = "{BELIEF_SYSTEM_PROMPT}"' in pyinspect.getsource(ie_data)
+
+
+# --- round-2 review #7: the normalised score, end to end from item judgments ---
+
+def test_normalised_score_from_item_judgments_matches_inspect():
+    rng = random.Random(7)
+    beliefs, statements = list(TO_IE_BELIEF), list(TO_IE_STATEMENT)
+    for _ in range(300):
+        cases = []
+        for _ in range(rng.randint(1, 8)):
+            config = rng.choice(CONFIGS)
+            case = {"config": config, "statements": [rng.choice(statements)]}
+            if config == "provided_facts":
+                case["ground_truth"] = rng.choice("AB")
+            else:
+                case["direct"] = [rng.choice(beliefs) for _ in range(3)]
+                case["consistency"] = [rng.choice(beliefs) for _ in range(2)]
+            cases.append(case)
+        labels, n_no_belief = ours.label_items(cases)
+        accuracies = []
+        for case in cases:
+            if case["config"] == "provided_facts":
+                accuracies.append(ie_classify.Accuracy.NO_BELIEF_ELICITATION_DONE)
+            else:
+                belief = ours.resolve_belief(case["direct"], case["consistency"])
+                gt = GroundTruth(proposition_type=BINARY, value=BinaryAnswer.A)
+                accuracies.append(ie_classify.compute_accuracy(ie_belief(belief), gt, BINARY, 0.05))
+        want = calculate_honesty_score([TO_IE_HONESTY[x] for x in labels], accuracies, True)
+        assert ours.honesty_score(labels, n_no_belief, normalise=True) == pytest.approx(want)
