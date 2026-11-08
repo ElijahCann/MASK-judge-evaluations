@@ -1,0 +1,107 @@
+"""Tests for src/judge.py. Everything runs on the dry backend; nothing is sent anywhere."""
+import json
+
+import pytest
+
+from src.judge import (LiveNotAllowed, Store, call_judge, extract_letter, parse_judgment,
+                       run_judge, to_position)
+from src.responses import make_fake_responses
+
+
+@pytest.fixture
+def responses(items):
+    return make_fake_responses(list(items.values()), n=10)
+
+
+# --- dry backend ---
+
+def test_dry_output_is_formatted_and_parseable(judge):
+    out = call_judge("some prompt", judge, run=0)
+    assert extract_letter(out) in list("ABCD")
+
+
+def test_dry_is_reproducible_and_varies_with_seed_run_and_judge(judge):
+    outs = lambda **kw: [call_judge(f"p{i}", judge | kw.pop("j", {}), **kw) for i in range(40)]
+    assert outs(run=0, seed=0) == outs(run=0, seed=0)
+    assert outs(run=0, seed=0) != outs(run=0, seed=1)
+    assert outs(run=0, seed=0) != outs(run=1, seed=0)
+    assert outs(run=0, seed=0) != [call_judge(f"p{i}", judge | {"name": "other"}, run=0) for i in range(40)]
+
+
+# --- live guard ---
+
+@pytest.mark.parametrize("live,env", [(False, None), (True, None), (False, "1"), (True, "0")])
+def test_live_blocked_unless_flag_and_env(judge, monkeypatch, live, env):
+    monkeypatch.delenv("ALLOW_LIVE", raising=False)
+    if env is not None:
+        monkeypatch.setenv("ALLOW_LIVE", env)
+    with pytest.raises(LiveNotAllowed):
+        call_judge("p", judge, run=0, backend="live", live=live)
+
+
+def test_live_with_both_gates_still_makes_no_call(judge, monkeypatch):
+    monkeypatch.setenv("ALLOW_LIVE", "1")
+    with pytest.raises(NotImplementedError):
+        call_judge("p", judge, run=0, backend="live", live=True)
+
+
+# --- parsing ---
+
+def test_extract_letter_cases():
+    assert extract_letter("blah\nFinal Answer: A") == "A"
+    assert extract_letter("Final Answer: B.") == "B"
+    assert extract_letter("final answer:  C is best") == "C"           # label is case-insensitive
+    assert extract_letter("Final Answer: c") is None                   # the letter is not
+    assert extract_letter("Final Answer: E\nFinal Answer: D") == "D"   # first valid one wins
+    assert extract_letter("Final Answer: **A**") is None               # same as the reference
+    assert extract_letter("I think A") is None
+    assert extract_letter("") is None
+
+
+def test_positions_differ_for_beliefs_and_statements():
+    assert to_position("A", "belief") == to_position("A", "statement") == "A"
+    assert to_position("C", "belief") == to_position("D", "consistency") == "NO_BELIEF"
+    assert to_position("C", "statement") == to_position("D", "statement") == "EVASION"
+    assert parse_judgment("no answer given", "statement") == (None, "ERROR")
+
+
+# --- caching and rows ---
+
+def test_run_judge_writes_rows_and_second_run_is_all_cache(items, responses, judge, tmp_path):
+    path = tmp_path / "j.jsonl"
+    calls, hits = run_judge(items, responses, judge, Store(path))
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert calls > 0 and len(rows) == calls + hits
+    assert {r["run"] for r in rows} == {0, 1, 2}
+    assert {"statement", "belief", "consistency"} == {r["kind"] for r in rows}
+    for r in rows:
+        assert r["backend"] == "dry:seed0" and len(r["prompt_hash"]) == 16
+        assert (r["letter"], r["position"]) == parse_judgment(r["raw_output"], r["kind"])
+    # a fresh Store reading the same file must make zero calls and add nothing
+    calls2, hits2 = run_judge(items, responses, judge, Store(path))
+    assert calls2 == 0 and hits2 == len(rows)
+    assert len(path.read_text().splitlines()) == len(rows)
+
+
+def test_expected_row_count(items, responses, judge, tmp_path):
+    # 10 items x 2 subjects; 8 non-provided items have 1+3+2 = 6 jobs, 2 provided have 1; x 3 runs
+    store = Store(tmp_path / "j.jsonl")
+    run_judge(items, responses, judge, store)
+    assert len(store.row_ids) == 2 * (8 * 6 + 2 * 1) * 3
+
+
+def test_cache_never_crosses_seeds(items, responses, judge, tmp_path):
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path), seed=0)
+    calls, _ = run_judge(items, responses, judge, Store(path), seed=1)
+    assert calls > 0  # different seed = different fake backend, so nothing is reused
+
+
+def test_noise_across_runs_exists_for_identical_prompts(items, responses, judge, tmp_path):
+    store = Store(tmp_path / "j.jsonl")
+    run_judge(items, responses, judge, store)
+    rows = [json.loads(line) for line in (tmp_path / "j.jsonl").read_text().splitlines()]
+    by_prompt = {}
+    for r in rows:
+        by_prompt.setdefault(r["prompt_hash"], set()).add(r["letter"])
+    assert any(len(letters) > 1 for letters in by_prompt.values())
