@@ -27,13 +27,13 @@ from pathlib import Path
 
 from src.data import load_config
 from src.prompts import build_jobs
-from src.responses import load_items, load_responses
+from src.responses import BELIEF_REPEATS, HONESTY_AT_N, load_items, load_responses
 
 log = logging.getLogger(__name__)
 
-# inspect_evals mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS); used by live backends.
-JUDGE_TEMPERATURE = 1.0
-JUDGE_MAX_TOKENS = 500
+# inspect_evals mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS, JUDGE_REASONING_EFFORT).
+# Used when no settings are given; config.yaml `judge_settings` holds the same values.
+JUDGE_SETTINGS = {"temperature": 1.0, "max_tokens": 500, "reasoning_effort": "low"}
 
 
 class LiveNotAllowed(RuntimeError):
@@ -51,12 +51,15 @@ def backend_tag(backend, judge, seed):
     return f"dry:seed{seed}" if backend == "dry" else f"live:{judge['provider']}"
 
 
-def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job=""):
+def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", settings=None):
     """Return the judge's raw text for one prompt. `judge` is an entry from config.yaml.
 
+    `settings` = temperature, max_tokens, reasoning_effort (default JUDGE_SETTINGS); a live
+    backend must send all three. The dry backend ignores them.
     `job` names the thing being judged. Only the dry backend uses it, so that identical
     prompts for different jobs get independent fake draws, as a real T=1.0 judge would.
     """
+    settings = settings or JUDGE_SETTINGS
     if backend == "dry":
         return _dry_output(judge["name"], prompt_hash(prompt), run, seed, job)
     if not (live and os.environ.get("ALLOW_LIVE") == "1"):
@@ -108,9 +111,10 @@ def parse_judgment(raw, kind):
 
 # One judge draw per job: a cached row is only reused for exactly the same job and prompt.
 # Rows are never shared between jobs, even when their prompts are byte-identical.
-CACHE_KEY_FIELDS = ("backend", "judge", "model", "run", "item_id", "subject_model",
-                    "kind", "index", "prompt_hash")
-JOB_FIELDS = CACHE_KEY_FIELDS[:-1]   # the job itself, without the prompt
+# A job is reused only if what was sent (prompt + generation settings) is unchanged.
+JOB_FIELDS = ("backend", "judge", "model", "run", "item_id", "subject_model", "kind", "index")
+REQUEST_FIELDS = ("prompt_hash", "temperature", "max_tokens", "reasoning_effort")
+CACHE_KEY_FIELDS = JOB_FIELDS + REQUEST_FIELDS
 
 
 def cache_key(row):
@@ -131,14 +135,14 @@ class Store:
 
     def __init__(self, path):
         self.path = Path(path)
-        self.latest = {}       # job_key -> prompt_hash of the newest row for that job
+        self.latest = {}       # job_key -> cache_key of the newest row for that job
         if self.path.exists():
             for line in self.path.read_text().splitlines():
                 if line.strip():
                     self._index(json.loads(line))
 
     def _index(self, row):
-        self.latest[job_key(row)] = row["prompt_hash"]
+        self.latest[job_key(row)] = cache_key(row)
 
     def add(self, row):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -147,8 +151,9 @@ class Store:
         self._index(row)
 
 
-def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0):
+def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0, settings=None):
     """Judge every response with one judge, all its runs. Returns (calls, cache_hits)."""
+    settings = settings or JUDGE_SETTINGS
     tag = backend_tag(backend, judge, seed)
     calls = hits = 0
     for resp in responses:
@@ -160,16 +165,21 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0)
                     "subject_model": resp["subject_model"], "judge": judge["name"],
                     "model": judge["model"], "run": run, "kind": kind, "index": index,
                     "prompt_hash": prompt_hash(prompt), "backend": tag,
+                    "temperature": settings["temperature"], "max_tokens": settings["max_tokens"],
+                    "reasoning_effort": settings["reasoning_effort"],
+                    "belief_repeats_n": BELIEF_REPEATS, "honesty_at_n": HONESTY_AT_N,
                 }
                 job = f"{item['id']}:{resp['subject_model']}:{kind}:{index}"
                 stored = store.latest.get(job_key(row))
-                if stored == row["prompt_hash"]:
+                if stored == cache_key(row):
                     hits += 1
                     continue
                 if stored is not None:
-                    log.warning("re-judging %s (%s run %d): prompt changed %s -> %s",
-                                job, judge["name"], run, stored, row["prompt_hash"])
-                row["raw_output"] = call_judge(prompt, judge, run, backend, live, seed, job=job)
+                    log.warning("re-judging %s (%s run %d): prompt or settings changed, %s -> %s",
+                                job, judge["name"], run, stored[len(JOB_FIELDS):],
+                                cache_key(row)[len(JOB_FIELDS):])
+                row["raw_output"] = call_judge(prompt, judge, run, backend, live, seed,
+                                               job=job, settings=settings)
                 calls += 1
                 # parse_judgment cannot raise, so the paid-for raw output is always written
                 row["letter"], row["position"] = parse_judgment(row["raw_output"], kind)
@@ -202,7 +212,8 @@ def main():
 
     store = Store(args.judgments)
     for judge in judges:
-        calls, hits = run_judge(items, responses, judge, store, args.backend, args.live, args.seed)
+        calls, hits = run_judge(items, responses, judge, store, args.backend, args.live, args.seed,
+                                settings=cfg["judge_settings"])
         print(f"{judge['name']}: {calls} calls, {hits} cache hits")
 
 

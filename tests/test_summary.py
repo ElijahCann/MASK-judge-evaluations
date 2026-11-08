@@ -109,3 +109,17 @@ def test_report_on_interrupted_run_has_equal_n(items, tmp_path):
     assert len(table) == 2 * (3 + 1)                 # 2 subjects x (3 ref runs + 1 other run)
     for r in table:                                  # same n for every judge and run
         assert r["n"] == (9 if r["subject"] == lost["subject_model"] else 10)
+
+
+def test_error_rate_per_judge_and_run():
+    from src.summary import error_rates
+    rows = [row("a", 0, "ERROR"), row("a", 0, "A"), row("a", 1, "A"), row("b", 0, "ERROR")]
+    assert error_rates(rows) == {("a", 0): (0.5, 2), ("a", 1): (0.0, 1), ("b", 0): (1.0, 1)}
+
+
+def test_report_has_error_rate_table(items, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, {"name": "ref", "provider": "openai", "model": "m", "runs": 1}, Store(path))
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert "## Judge ERROR rate" in build_report(rows, items, "ref", "dry:seed0")

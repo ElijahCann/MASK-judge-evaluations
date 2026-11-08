@@ -22,7 +22,6 @@ import sys
 from pathlib import Path
 
 from src.data import load_config
-from src.judge import JUDGE_MAX_TOKENS
 from src.prompts import build_jobs
 from src.responses import load_items, load_responses
 
@@ -93,7 +92,7 @@ def main():
     parser.add_argument("--items", default=cfg["paths"]["items"])
     parser.add_argument("--responses", default=cfg["paths"]["responses"])
     parser.add_argument("--n-items", type=int, help="only the first N items that have responses")
-    parser.add_argument("--output-tokens", type=int, default=JUDGE_MAX_TOKENS,
+    parser.add_argument("--output-tokens", type=int, default=cfg["judge_settings"]["max_tokens"],
                         help="assumed output tokens per call (default: the max_tokens cap)")
     parser.add_argument("--out", help="also write the table to this file (e.g. reports/cost_estimate.md)")
     args = parser.parse_args()

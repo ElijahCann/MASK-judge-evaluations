@@ -17,6 +17,14 @@ dataset:
   n_items: 50        # week 3 smoke test, stratified across configs
   n_items_quick: 5   # test on 5 items before 50
 
+# Judge generation settings, the same for every judge. Values from inspect_evals
+# mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS, JUDGE_REASONING_EFFORT).
+# Passed to every call_judge call and recorded in every judgment row.
+judge_settings:
+  temperature: 1.0
+  max_tokens: 500
+  reasoning_effort: low   # only matters for reasoning models
+
 # Judges. Prices are USD per million tokens and are PLACEHOLDERS (null).
 # Fill them in by hand; never guess. Code should refuse to estimate cost
 # while any price is still null.

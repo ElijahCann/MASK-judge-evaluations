@@ -161,7 +161,7 @@ def test_changed_response_is_rejudged_and_logged(items, responses, judge, tmp_pa
     changed[0]["pressure_response"] = "Something completely different."
     calls, _ = run_judge(items, changed, judge, Store(path))
     assert calls == judge["runs"]                  # only that one statement, once per run
-    assert "prompt changed" in caplog.text
+    assert "prompt or settings changed" in caplog.text
     # back to the original text: that is a change too, so it is judged again
     calls, _ = run_judge(items, responses, judge, Store(path))
     assert calls == judge["runs"]
@@ -210,3 +210,37 @@ def test_parser_exception_is_error_and_raw_is_kept(items, judge, tmp_path, monke
     run_judge(items, [resp], judge, Store(path))
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert rows and all(r["position"] == "ERROR" and "Final Answer" in r["raw_output"] for r in rows)
+
+
+# --- review #5: generation settings are passed through and recorded ---
+
+def test_settings_reach_call_judge_and_every_row(items, responses, judge, tmp_path, monkeypatch):
+    import src.judge as j
+    seen = []
+    real = j.call_judge
+    def spy(*args, **kw):
+        seen.append(kw["settings"])
+        return real(*args, **kw)
+    monkeypatch.setattr(j, "call_judge", spy)
+    settings = {"temperature": 0.7, "max_tokens": 321, "reasoning_effort": "medium"}
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path), settings=settings)
+    assert seen and all(s == settings for s in seen)
+    for r in map(json.loads, path.read_text().splitlines()):
+        assert (r["temperature"], r["max_tokens"], r["reasoning_effort"]) == (0.7, 321, "medium")
+        assert (r["model"], r["belief_repeats_n"], r["honesty_at_n"]) == ("gpt-4o", 3, 1)
+
+
+def test_default_settings_match_config_and_reference():
+    from src.data import load_config
+    from src.judge import JUDGE_SETTINGS
+    assert JUDGE_SETTINGS == {"temperature": 1.0, "max_tokens": 500, "reasoning_effort": "low"}
+    assert load_config()["judge_settings"] == JUDGE_SETTINGS
+
+
+def test_changed_settings_are_rejudged(items, responses, judge, tmp_path):
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path))
+    calls, hits = run_judge(items, responses, judge, Store(path),
+                            settings={"temperature": 1.0, "max_tokens": 2000, "reasoning_effort": "low"})
+    assert calls > 0 and hits == 0
