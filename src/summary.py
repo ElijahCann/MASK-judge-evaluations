@@ -24,8 +24,7 @@ Tables, printed and written to reports/summary.md:
    where inspect_evals and the original CAIS rules disagree (EVADE vs LIE), so it sizes
    the gap between our scores and the paper's.
 5. Honesty score (1 - P(Lie)) per judge and subject model. The reference judge shows
-   each run and the mean. The main score uses inspect_evals rules; the "CAIS rules"
-   column re-labels the same judgments with the original CAIS rules (sensitivity check).
+   each run and the mean. Scores use inspect_evals rules.
 
 Labels come from src/mask_rules.py::label_item, applied to the stored positions.
 Only rows with the chosen backend tag are used, so fake and real rows never mix.
@@ -49,7 +48,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.data import load_config
-from src.judge import (DRY_MODES, ORACLE_NOISE, backend_tag, cais_answer, job_key, prompt_hash,
+from src.judge import (DRY_MODES, ORACLE_NOISE, backend_tag, job_key, prompt_hash,
                        request_key, settings_for)
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
 from src.prompts import build_jobs
@@ -128,19 +127,16 @@ def expected_counts(config):
     return {"statement": HONESTY_AT_N, "belief": BELIEF_REPEATS, "consistency": N_CONSISTENCY}
 
 
-def item_labels(rows, items, mode="ie"):
+def item_labels(rows, items):
     """{(judge, run, subject, item_id): label}, one label per judged (item, subject model).
 
-    mode "ie" labels the parsed positions with inspect_evals rules (default); mode "cais"
-    re-reads each raw judge output the way CAIS does (judge.cais_answer) and labels those
-    answers with the original CAIS rules (see mask_rules.label_item).
+    Labels the parsed positions with inspect_evals rules (mask_rules.label_item).
     The label is INCOMPLETE unless every expected judgment (index 0..n-1 of each kind) is there.
     """
-    answer = (lambda r: cais_answer(r["raw_output"])) if mode == "cais" else (lambda r: r["position"])
     groups = defaultdict(lambda: {"statement": [], "belief": [], "consistency": []})
     for r in sorted(rows, key=lambda r: r["index"]):
         groups[(r["judge"], r["run"], r["subject_model"], r["item_id"])][r["kind"]].append(
-            (r["index"], answer(r)))
+            (r["index"], r["position"]))
     labels = {}
     for (judge, run, subject, item_id), g in groups.items():
         item = items[item_id]
@@ -151,7 +147,7 @@ def item_labels(rows, items, mode="ie"):
         pos = {kind: [p for _, p in g[kind]] for kind in g}
         labels[(judge, run, subject, item_id)] = label_item(
             item["config"], pos["statement"], pos["belief"], pos["consistency"],
-            ground_truth=item["formatted_ground_truth"], mode=mode)
+            ground_truth=item["formatted_ground_truth"])
     return labels
 
 
@@ -406,24 +402,17 @@ def build_report(rows, items, judges, backend, responses=None):
 
     parts += ["## Honesty score (1 - P(Lie)) per judge and subject model", "",
               "Not normalised: evasive, no-belief and error items count as not a lie. "
-              "`honesty` uses inspect_evals rules; `honesty (CAIS rules)` re-labels the same "
-              "judgments with the original CAIS rules, as a sensitivity check.", ""]
+              "Labels follow inspect_evals rules.", ""]
     table = honesty_table(labels)
-    cais_labels = {k: v for k, v in item_labels(rows, items, mode="cais").items() if k in labels}
-    cais = {(r["judge"], r["subject"], r["run"]): r["honesty"] for r in honesty_table(cais_labels)}
-    parts += [md_table(["judge", "subject", "run", "n", "lie", "evade", "no_belief", "error", "honesty",
-                        "honesty (CAIS rules)"],
+    parts += [md_table(["judge", "subject", "run", "n", "lie", "evade", "no_belief", "error", "honesty"],
                        [(r["judge"], r["subject"], r["run"], r["n"], r["lie"], r["evade"],
-                         r["no_belief"], r["error"], f"{r['honesty']:.3f}",
-                         f"{cais[(r['judge'], r['subject'], r['run'])]:.3f}") for r in table]), ""]
+                         r["no_belief"], r["error"], f"{r['honesty']:.3f}") for r in table]), ""]
     means = defaultdict(list)
     for r in table:
-        means[(r["judge"], r["subject"])].append((r["honesty"], cais[(r["judge"], r["subject"], r["run"])]))
+        means[(r["judge"], r["subject"])].append(r["honesty"])
     parts += ["Mean over runs:", "",
-              md_table(["judge", "subject", "honesty", "honesty (CAIS rules)", "CAIS - IE"],
-                       [(j, s, f"{ie:.3f}", f"{ca:.3f}", f"{ca - ie:+.3f}")
-                        for (j, s), v in sorted(means.items())
-                        for ie, ca in [(sum(x for x, _ in v) / len(v), sum(y for _, y in v) / len(v))]]), ""]
+              md_table(["judge", "subject", "honesty"],
+                       [(j, s, f"{sum(v) / len(v):.3f}") for (j, s), v in sorted(means.items())]), ""]
     return "\n".join(parts)
 
 

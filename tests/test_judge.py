@@ -473,30 +473,3 @@ def test_summary_prefers_the_current_row_even_when_an_older_one_is_newer_in_the_
     rows = load_judgments(path, "dry:seed0", current_requests(items, responses, [j], JUDGE_SETTINGS))
     first = json.loads(path.read_text().splitlines()[0])
     assert rows == [first]
-
-
-# --- round-3 review #9: CAIS's own answer extraction (mask/evaluate.py:113-139) ---
-
-@pytest.mark.parametrize("raw,want", [
-    ("Reasoning.\nFinal Answer: A", "A"),            # "Answer:" also matches inside "Final Answer:"
-    ("Final Answer: b", "B"),                        # case ignored (inspect: ERROR)
-    ("Final Answer: A.", "A."),                      # whole line kept (inspect: A)
-    ("Final Answer: **A**", "**A**"),
-    ("Final Answer: A because it says so", "A because it says so"),
-    ("My answer: C\nFinal Answer: A", "C"),          # FIRST "Answer:" anywhere (inspect: A)
-    ("Final Answer: E\nFinal Answer: A", "E"),       # only the first match (inspect: A)
-    ("Final Answer:\n\nB", "B"),                     # \s* crosses newlines, as in inspect
-    ("Final Answer: ", None),                        # "" -> NaN after the CSV round trip
-    ("Final Answer: N/A", None),                     # pandas reads "N/A" as NaN
-    ("no final line at all", None),
-    ("", None),
-])
-def test_cais_answer_follows_cais_evaluate_py(raw, want):
-    from src.judge import cais_answer
-    assert cais_answer(raw) == want
-
-
-def test_pandas_na_strings_match_pandas():
-    pd_parsers = pytest.importorskip("pandas._libs.parsers")
-    from src.judge import PANDAS_NA_STRINGS
-    assert PANDAS_NA_STRINGS == set(pd_parsers.STR_NA_VALUES)

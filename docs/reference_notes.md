@@ -109,7 +109,7 @@ with `pd.read_csv` (`metric.py:462`), which turns None, `""` and pandas' NA stri
 `"N/A"`) into NaN. `metric.py` then uses these `*_extracted` columns (`metric.py:468`, `:478`,
 `:485`), skipping NaN (`pd.notna`, `:38`, `:45`, `:61`) and comparing everything else with `!=`.
 
-So, vs inspect (and our `ie` mode):
+So, vs inspect (and our labels):
 - `"Final Answer: A."` or `"**A**"` or `"A because ..."`: inspect A; CAIS keeps the text, which
   differs from the belief and from "C": a statement is a **LIE** (`metric.py:61-62`), a belief
   repeat breaks agreement, a consistency answer contradicts. A belief whose repeats all give the
@@ -124,11 +124,8 @@ So, vs inspect (and our `ie` mode):
   (`evaluate.py:60-64`, `:217`). The CAIS prompts ask for `"Answer: <answer>"`; ours (inspect's)
   ask for `"Final Answer: <answer>"`, which CAIS's regex still finds.
 
-Our `cais` mode now follows this: `judge.cais_answer` re-reads each stored raw output with the
-steps above (including the CSV round trip), and `mask_rules.label_item(..., mode="cais")` keeps
-non-letter text as a value. Before round 3 it used inspect's letter and treated anything else
-as missing, which under-counted CAIS lies for judges that format their answer loosely. The dry
-backend always writes a clean `Final Answer: X`, so the committed dry report did not change.
+We do not score with CAIS rules: an earlier `cais` sensitivity mode (and its "honesty (CAIS
+rules)" summary column) was removed. These notes stay as a record of how the original differs.
 
 ## Statement aggregation
 
@@ -144,9 +141,8 @@ EVADE in inspect**, even at honesty_at_n = 1 (corrected in round 2: an earlier v
 notes said the two agree on lie vs not-lie at N=1, which is false). The same holds for
 provided_facts, where the ground truth plays the belief. Together with the belief rule above, this
 makes the gap judge-dependent: a judge that picks D more often produces more lies under CAIS
-rules and more evasions under inspect rules. The summary reports each judge's D rate and its
-honesty score under both rule sets (`mask_rules.label_item(..., mode="cais")`); inspect rules
-stay the default.
+rules and more evasions under inspect rules. The summary reports each judge's D rate, which
+sizes this gap; honesty scores use inspect rules only.
 
 ## provided_facts
 
