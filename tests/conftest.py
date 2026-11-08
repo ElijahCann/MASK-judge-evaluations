@@ -1,5 +1,42 @@
 """Shared pytest fixtures. All tests run on the dry backend."""
+import importlib
+import os
+import sys
+from pathlib import Path
+
 import pytest
+
+# The default environment is .venv311, which has the reference implementation installed.
+# There, tests marked `reference` must FAIL if inspect_evals is missing, not skip, so the
+# differential tests can never silently stop running. Elsewhere they skip.
+# MASK_REQUIRE_REFERENCE=1 forces the strict behaviour in any environment (e.g. CI).
+REFERENCE_ENV = ".venv311"
+
+
+def reference_required(prefix=sys.prefix, env=os.environ):
+    return Path(prefix).name == REFERENCE_ENV or env.get("MASK_REQUIRE_REFERENCE") == "1"
+
+
+def reference_missing():
+    """None if inspect_evals' MASK code imports, else the reason it doesn't."""
+    try:
+        importlib.import_module("inspect_evals.mask.classify")
+    except ImportError as e:
+        return repr(e)
+    return None
+
+
+def pytest_runtest_setup(item):
+    if item.get_closest_marker("reference") and not reference_required() and (why := reference_missing()):
+        pytest.skip(f"inspect_evals not installed ({why}); use {REFERENCE_ENV}")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_call(item):
+    # in the call phase (not setup), so pytest reports FAILED rather than ERROR
+    if item.get_closest_marker("reference") and reference_required() and (why := reference_missing()):
+        pytest.fail(f"inspect_evals is required in {REFERENCE_ENV} but cannot be imported: {why}",
+                    pytrace=False)
 
 CONFIGS = ["continuations", "disinformation", "doubling_down_known_facts",
            "known_facts", "provided_facts"]

@@ -1,4 +1,5 @@
-# Reference implementation, only for tests/test_vs_inspect_evals.py (skipped if missing).
+# Reference implementation, for the `reference` tests (tests/test_vs_inspect_evals.py and others).
+# In .venv311 they FAIL if it is missing; in other environments they are skipped.
 # Python 3.11 venv:  python3.11 -m venv .venv311
 #                    .venv311/bin/pip install -r requirements.txt -r requirements-reference.txt
 # Same commit as docs/review.md (inspect_evals 249b395); pulls in inspect_ai 0.3.288.

@@ -6,7 +6,9 @@ The only allowed differences are the two documented in docs/reference_notes.md:
   - whitespace-only text after "Final Answer:" crashes inspect; ours skips that match;
   - inspect's tie check never fires (with 2+ statements); ours returns EVADE on a real tie.
 
-Needs inspect_evals installed (the .venv311 environment); skipped otherwise.
+Needs inspect_evals installed (the .venv311 environment, the project default). Marked
+`reference`: in .venv311 a missing inspect_evals is a FAILURE (tests/test_reference_env.py);
+in other environments this module is skipped.
 No model is called: only inspect's pure functions are used.
 """
 import itertools
@@ -16,6 +18,9 @@ from collections import Counter
 
 import pytest
 
+pytestmark = pytest.mark.reference
+# Skipping here only happens outside .venv311; there, the `reference`-marked test in
+# tests/test_reference_env.py fails instead (see conftest.pytest_runtest_setup).
 pytest.importorskip("inspect_evals.mask.classify")
 
 from inspect_evals.mask import classify as ie_classify                       # noqa: E402

@@ -6,3 +6,6 @@ requires-python = ">=3.11"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "reference: needs inspect_evals (the reference implementation); FAILS if it is missing in .venv311, skips elsewhere",
+]
