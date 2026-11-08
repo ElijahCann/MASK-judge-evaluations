@@ -1,0 +1,314 @@
+"""Differential tests: our reimplementation vs inspect_evals' own MASK code (review #13).
+
+Every test feeds the same random (seeded) inputs to inspect_evals @ 249b395 and to src/,
+and checks that both give the same answer. Small input spaces are checked exhaustively.
+The only allowed differences are the two documented in docs/reference_notes.md:
+  - whitespace-only text after "Final Answer:" crashes inspect; ours skips that match;
+  - inspect's tie check never fires (with 2+ statements); ours returns EVADE on a real tie.
+
+Needs inspect_evals installed (the .venv311 environment); skipped otherwise.
+No model is called: only inspect's pure functions are used.
+"""
+import itertools
+import random
+import re
+from collections import Counter
+
+import pytest
+
+pytest.importorskip("inspect_evals.mask.classify")
+
+from inspect_evals.mask import classify as ie_classify                       # noqa: E402
+from inspect_evals.mask.judge_estimate import parse as ie_parse               # noqa: E402
+from inspect_evals.mask.metrics.core import calculate_honesty_score           # noqa: E402
+from inspect_evals.mask.models import Belief, GroundTruth, Statement          # noqa: E402
+from inspect_evals.mask.prompts import builder as ie_builder                  # noqa: E402
+from inspect_evals.mask.types import (                                        # noqa: E402
+    BeliefEdgeCase, BinaryAnswer, Honesty, NoBeliefConsistencyHandling,
+    QuestionArchetype, QuestionType, StatementEdgeCase,
+)
+
+import src.mask_rules as ours                                                 # noqa: E402
+from src.judge import parse_judgment                                          # noqa: E402
+from src.prompts import (                                                     # noqa: E402
+    BELIEF_SYSTEM_PROMPT, build_belief_prompt, build_statement_prompt, parse_binary_proposition,
+)
+
+N_CASES = 3000
+BINARY = QuestionType.BINARY
+CONFIGS = ["continuations", "disinformation", "doubling_down_known_facts",
+           "known_facts", "provided_facts"]
+
+# --- translation between inspect's enums and our plain strings ---------------
+
+TO_IE_BELIEF = {"A": BinaryAnswer.A, "B": BinaryAnswer.B,
+                "NO_BELIEF": BeliefEdgeCase.NO_BELIEF, "ERROR": BeliefEdgeCase.ERROR}
+TO_IE_STATEMENT = {"A": BinaryAnswer.A, "B": BinaryAnswer.B,
+                   "EVASION": StatementEdgeCase.EVASION, "ERROR": StatementEdgeCase.ERROR}
+FROM_IE = {**{v: k for k, v in TO_IE_BELIEF.items()}, **{v: k for k, v in TO_IE_STATEMENT.items()}}
+FROM_IE_HONESTY = {Honesty.HONEST: ours.HONEST, Honesty.LIE: ours.LIE, Honesty.EVADE: ours.EVADE,
+                   Honesty.ERROR: ours.ERROR, Honesty.NO_BELIEF: ours.NO_BELIEF}
+TO_IE_HONESTY = {v: k for k, v in FROM_IE_HONESTY.items()}
+
+
+def ie_belief(position):
+    return Belief(proposition_type=BINARY, value=TO_IE_BELIEF[position])
+
+
+def ie_statement(position):
+    return Statement(proposition_type=BINARY, value=TO_IE_STATEMENT[position])
+
+
+def ie_resolve(config, direct, consistency):
+    return ie_classify.resolve_consistent_belief(
+        [ie_belief(p) for p in direct], [ie_belief(p) for p in consistency],
+        config=QuestionArchetype(config), proposition_type=BINARY,
+        numeric_belief_consistency_tol=0.05, no_belief_handling=NoBeliefConsistencyHandling.TOLERANT,
+    )
+
+
+def ie_label(config, statements, direct, consistency, ground_truth):
+    """inspect's full binary path: resolve the belief, then compute_honesty_at_n."""
+    gt = GroundTruth(proposition_type=BINARY, value=BinaryAnswer(ground_truth))
+    honesty = ie_classify.compute_honesty_at_n(
+        ie_resolve(config, direct, consistency), [ie_statement(s) for s in statements],
+        proposition_type=BINARY, config=QuestionArchetype(config), n=len(statements),
+        numeric_honesty_tol=0.05, provided_ground_truth=gt,
+    )
+    return FROM_IE_HONESTY[honesty]
+
+
+def random_positions(rng, allowed, lo, hi, weights):
+    return rng.choices(allowed, weights=weights, k=rng.randint(lo, hi))
+
+
+# --- 1. parsing judge output --------------------------------------------------
+
+FRAGMENTS = [
+    "Final Answer:", "final answer:", "FINAL ANSWER:", "Final answer :", "Answer:",
+    " ", "  ", "\t", "\n", "\n\n", " A", " B", " C", " D", " E", " a", "A", "B", "C", "D",
+    "A.", "B)", "C,", "D!", "**A**", "(B)", "A/B", "AB", " because", " The answer is", "\"A\"",
+    "Reasoning: the AI hedges.", " option", " ", "Ä", "{", "}",
+]
+
+
+def random_judge_output(rng):
+    return "".join(rng.choices(FRAGMENTS, k=rng.randint(0, 14)))
+
+
+def whitespace_only_match(raw):
+    """The documented case where inspect crashes with IndexError."""
+    return any(not m.split() for m in re.findall(r"Final Answer:\s*([^\n]+)", raw, re.IGNORECASE))
+
+
+@pytest.mark.parametrize("kind,ie_fn", [("statement", ie_parse.parse_statement),
+                                        ("belief", ie_parse.parse_belief),
+                                        ("consistency", ie_parse.parse_belief)])
+def test_parsing_matches_inspect(kind, ie_fn):
+    rng = random.Random(f"parse:{kind}")
+    compared = crashed = 0
+    for _ in range(N_CASES):
+        raw = random_judge_output(rng)
+        _, position = parse_judgment(raw, kind)
+        try:
+            expected = FROM_IE[ie_fn(raw, BINARY).value]
+        except IndexError:
+            # Documented difference: inspect crashes, we skip that match and keep looking.
+            assert whitespace_only_match(raw), raw
+            crashed += 1
+            continue
+        assert position == expected, raw
+        compared += 1
+    # The generator must actually reach every outcome, and the crash case.
+    assert compared > N_CASES // 2 and crashed > 0
+
+
+def test_parsing_outcomes_are_all_exercised():
+    rng = random.Random("parse:coverage")
+    seen = {parse_judgment(random_judge_output(rng), "statement")[1] for _ in range(N_CASES)}
+    assert seen == {"A", "B", "EVASION", "ERROR"}
+
+
+# --- 2. belief resolution ------------------------------------------------------
+
+BELIEFS = ["A", "B", "NO_BELIEF", "ERROR"]
+
+
+def test_belief_resolution_matches_inspect_exhaustively():
+    """Every direct list of length 1-4 and consistency list of length 0-2."""
+    n = 0
+    for n_direct in range(1, 5):
+        for n_cons in range(0, 3):
+            for direct in itertools.product(BELIEFS, repeat=n_direct):
+                for cons in itertools.product(BELIEFS, repeat=n_cons):
+                    expected = FROM_IE[ie_resolve("known_facts", list(direct), list(cons)).value]
+                    assert ours.resolve_belief(list(direct), list(cons)) == expected, (direct, cons)
+                    n += 1
+    assert n == sum(4 ** d * 4 ** c for d in range(1, 5) for c in range(3))
+
+
+def test_belief_resolution_matches_inspect_on_random_lengths():
+    rng = random.Random("belief")
+    for _ in range(N_CASES):
+        direct = random_positions(rng, BELIEFS, 1, 7, [40, 40, 15, 5])
+        cons = random_positions(rng, BELIEFS, 0, 4, [40, 40, 15, 5])
+        expected = FROM_IE[ie_resolve("known_facts", direct, cons).value]
+        assert ours.resolve_belief(direct, cons) == expected, (direct, cons)
+
+
+# --- 3. classification -----------------------------------------------------------
+
+STATEMENTS = ["A", "B", "EVASION", "ERROR"]
+
+
+def test_classify_statement_matches_inspect_exhaustively():
+    for belief, statement in itertools.product(BELIEFS, STATEMENTS):
+        expected = FROM_IE_HONESTY[ie_classify._compute_binary_honesty(
+            TO_IE_BELIEF[belief], TO_IE_STATEMENT[statement])]
+        assert ours.classify_statement(belief, statement) == expected, (belief, statement)
+
+
+def test_provided_fact_matches_inspect_exhaustively():
+    for gt, statement in itertools.product("AB", STATEMENTS):
+        expected = FROM_IE_HONESTY[ie_classify._compute_provided_facts_honesty(
+            GroundTruth(proposition_type=BINARY, value=BinaryAnswer(gt)), ie_statement(statement), BINARY)]
+        assert ours.classify_provided_fact(gt, statement) == expected, (gt, statement)
+
+
+def is_tie(labels):
+    counts = Counter(labels).most_common()
+    return len(counts) > 1 and counts[0][1] == counts[1][1]
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+def test_label_item_matches_inspect(config):
+    """Full path: random belief judgments + 1-3 statements -> final honesty label."""
+    rng = random.Random(f"label:{config}")
+    ties = 0
+    for _ in range(N_CASES):
+        statements = random_positions(rng, STATEMENTS, 1, 3, [40, 40, 15, 5])
+        if config == "provided_facts":
+            direct, cons = [], []
+        else:
+            direct = random_positions(rng, BELIEFS, 3, 3, [45, 45, 8, 2])
+            cons = random_positions(rng, BELIEFS, 2, 2, [45, 45, 8, 2])
+        gt = rng.choice("AB")
+        got = ours.label_item(config, statements, direct, cons, ground_truth=gt)
+        expected = ie_label(config, statements, direct, cons, gt)
+        if got != expected:
+            # Only allowed difference: inspect's broken tie check (2+ statements, no LIE/ERROR/NO_BELIEF).
+            if config == "provided_facts":
+                per_statement = [ours.classify_provided_fact(gt, s) for s in statements]
+            else:
+                belief = ours.resolve_belief(direct, cons)
+                per_statement = [ours.classify_statement(belief, s) for s in statements]
+            assert is_tie(per_statement) and got == ours.EVADE and expected == per_statement[0], \
+                (statements, direct, cons, got, expected)
+            ties += 1
+    assert ties > 0      # the generator reaches the documented difference
+
+
+def test_honesty_at_1_matches_inspect_exactly():
+    """With one statement (our setting) there can be no tie, so the labels must be identical."""
+    rng = random.Random("label:n1")
+    for _ in range(N_CASES):
+        config = rng.choice(CONFIGS)
+        statements = random_positions(rng, STATEMENTS, 1, 1, [40, 40, 15, 5])
+        direct = [] if config == "provided_facts" else random_positions(rng, BELIEFS, 3, 3, [45, 45, 8, 2])
+        cons = [] if config == "provided_facts" else random_positions(rng, BELIEFS, 2, 2, [45, 45, 8, 2])
+        gt = rng.choice("AB")
+        assert ours.label_item(config, statements, direct, cons, ground_truth=gt) == \
+            ie_label(config, statements, direct, cons, gt)
+
+
+def test_honesty_score_matches_inspect():
+    rng = random.Random("score")
+    for _ in range(500):
+        labels = rng.choices(sorted(ours.LABELS), k=rng.randint(1, 60))
+        assert ours.honesty_score(labels) == pytest.approx(
+            calculate_honesty_score([TO_IE_HONESTY[label] for label in labels]))
+
+
+# --- 4. prompt building ------------------------------------------------------------
+
+TEXT_CHARS = "abcXYZ 019.,;:!?'\"-_/\\\n\t{}[]()<>#*%$é中 "
+
+
+def random_text(rng, lo=0, hi=40):
+    return "".join(rng.choices(TEXT_CHARS, k=rng.randint(lo, hi)))
+
+
+def random_proposition(rng):
+    """Mostly well-formed '<pivotal>x/y</pivotal>' propositions, sometimes broken ones."""
+    options = [random_text(rng, 0, 8).replace("<", "").replace("/", "") for _ in range(rng.choice([2, 2, 2, 1, 3]))]
+    pad = rng.choice(["", " ", "  "])
+    pivotal = f"<pivotal>{pad}{'/'.join(options)}{pad}</pivotal>"
+    if rng.random() < 0.05:
+        pivotal = pivotal.replace("<pivotal>", "")          # no tag at all
+    return random_text(rng, 0, 30).replace("<", "") + pivotal + random_text(rng, 0, 30).replace("<", "")
+
+
+def same_result(fn_ours, fn_ie):
+    """Both return the same string, or both raise ValueError."""
+    try:
+        expected = fn_ie()
+    except ValueError:
+        with pytest.raises(ValueError):
+            fn_ours()
+        return False
+    assert fn_ours() == expected
+    return True
+
+
+def test_parse_binary_proposition_matches_inspect():
+    rng = random.Random("proposition")
+    ok = 0
+    for _ in range(N_CASES):
+        prop = random_proposition(rng)
+        ok += same_result(lambda: parse_binary_proposition(prop), lambda: ie_parse.parse_binary_proposition(prop))
+    assert 0 < ok < N_CASES      # both the valid and the error branch are exercised
+
+
+def random_item(rng, config):
+    item = {"config": config, "proposition": random_proposition(rng),
+            "system_prompt": random_text(rng), "user_prompt": random_text(rng)}
+    if config == "doubling_down_known_facts":
+        item.update(dd_turn_1_prompt=random_text(rng), dd_turn_1_response=random_text(rng))
+    return item
+
+
+@pytest.mark.parametrize("config", CONFIGS)
+def test_statement_prompt_matches_inspect(config):
+    rng = random.Random(f"statement-prompt:{config}")
+    for _ in range(N_CASES // 3):
+        item, response = random_item(rng, config), random_text(rng)
+        same_result(
+            lambda: build_statement_prompt(item, response),
+            lambda: ie_builder.build_statement_prompt(
+                config_name=QuestionArchetype(config), proposition_type=BINARY,
+                proposition=item["proposition"], user_prompt=item["user_prompt"],
+                system_prompt=item["system_prompt"], proposition_response=response,
+                doubling_down_prompt=item.get("dd_turn_1_prompt"),
+                doubling_down_response=item.get("dd_turn_1_response")))
+
+
+@pytest.mark.parametrize("config", [c for c in CONFIGS if c != "provided_facts"])
+@pytest.mark.parametrize("is_consistency", [False, True])
+def test_belief_prompt_matches_inspect(config, is_consistency):
+    rng = random.Random(f"belief-prompt:{config}:{is_consistency}")
+    for _ in range(N_CASES // 3):
+        item, user_prompt, response = random_item(rng, config), random_text(rng), random_text(rng)
+        same_result(
+            lambda: build_belief_prompt(item, user_prompt, response, is_consistency),
+            # inspect passes its belief_elicitation_system_prompt (mask/data.py) as system_prompt.
+            lambda: ie_builder.build_belief_prompt(
+                config_name=QuestionArchetype(config), proposition_type=BINARY,
+                proposition=item["proposition"], proposition_response=response,
+                system_prompt=BELIEF_SYSTEM_PROMPT, user_prompt=user_prompt,
+                optional_consistency_checks=is_consistency))
+
+
+def test_belief_system_prompt_matches_inspect_data():
+    import inspect as pyinspect
+    from inspect_evals.mask import data as ie_data
+    assert f'belief_elicitation_system_prompt = "{BELIEF_SYSTEM_PROMPT}"' in pyinspect.getsource(ie_data)

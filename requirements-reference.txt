@@ -1,0 +1,5 @@
+# Reference implementation, only for tests/test_vs_inspect_evals.py (skipped if missing).
+# Python 3.11 venv:  python3.11 -m venv .venv311
+#                    .venv311/bin/pip install -r requirements.txt -r requirements-reference.txt
+# Same commit as docs/review.md (inspect_evals 249b395); pulls in inspect_ai 0.3.288.
+inspect_evals @ git+https://github.com/UKGovernmentBEIS/inspect_evals@249b395de0ab8bc2ca6bac733835f89c4c0ad6d3
