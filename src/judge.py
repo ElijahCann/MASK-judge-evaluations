@@ -46,9 +46,10 @@ def prompt_hash(prompt):
     return hashlib.sha256(prompt.encode()).hexdigest()[:16]
 
 
-def backend_tag(backend, judge, seed):
-    """Stored on every row; part of the cache key."""
-    return f"dry:seed{seed}" if backend == "dry" else f"live:{judge['provider']}"
+def backend_tag(backend, seed):
+    """Stored on every row; part of the cache key. "live" for every real provider (the
+    provider follows from the row's judge/model and config.yaml), "dry:seedN" for fakes."""
+    return f"dry:seed{seed}" if backend == "dry" else "live"
 
 
 def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", settings=None):
@@ -154,7 +155,7 @@ class Store:
 def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0, settings=None):
     """Judge every response with one judge, all its runs. Returns (calls, cache_hits)."""
     settings = settings or JUDGE_SETTINGS
-    tag = backend_tag(backend, judge, seed)
+    tag = backend_tag(backend, seed)
     calls = hits = 0
     for resp in responses:
         item = items[resp["item_id"]]

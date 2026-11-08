@@ -40,3 +40,4 @@ Applied 2026-11-08, one commit per fix, each with a test. Dry backend only; no l
 Tests run in `.venv311`.
 
 - **R2-1 (#1, stale mix):** `summary.stale_pairs` excludes any (subject, item) whose (kind, index) rows have more than one prompt_hash across judges/runs, or a hash that differs from the prompt built from `--responses`. These pairs are listed as STALE in the report. Tests: `test_partial_rerun_after_changed_response_is_excluded_as_stale`, `test_hashes_must_match_the_current_responses_file`.
+- **R2-2 (#2, backend tags):** `judge.backend_tag` now gives `live` (all providers) or `dry:seedN`. `summary.check_judges_present` raises unless every config judge, and every one of its runs, has rows. `--judges` narrows the set on purpose. Tests: `test_live_rows_from_all_providers_share_one_tag`, `test_summary_of_judges_with_different_providers_keeps_them_all`, `test_summary_fails_loudly_when_a_config_judge_is_missing`.

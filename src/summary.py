@@ -3,6 +3,10 @@
 Usage:
     python -m src.summary                      # reads the config's judgments, seed 0 dry rows
     python -m src.summary --backend dry:seed1
+    python -m src.summary --backend live
+
+Every judge in config.yaml (or in --judges) must have rows for all its runs, otherwise the
+summary stops with an error rather than quietly leaving a judge out.
 
 Three tables, printed and written to reports/summary.md:
 1. Reference-judge flip rate: for each thing judged, did the runs of the reference
@@ -48,6 +52,16 @@ def load_judgments(path, backend):
         if r["backend"] == backend:
             latest[job_key(r)] = r
     return list(latest.values())
+
+
+def check_judges_present(rows, judges):
+    """Raise unless every (judge, run) in `judges` (config.yaml entries) has rows."""
+    have = {(r["judge"], r["run"]) for r in rows}
+    missing = [f"{j['name']} run {run}" for j in judges for run in range(j["runs"])
+               if (j["name"], run) not in have]
+    if missing:
+        raise ValueError(f"no judgments for {missing}; every judge in config.yaml must be in the report "
+                         "(run it, or pass --judges to summarise fewer judges on purpose)")
 
 
 def expected_counts(config):
@@ -193,8 +207,14 @@ def md_table(header, body):
     return "\n".join(lines)
 
 
-def build_report(rows, items, reference, backend, responses=None):
-    """Markdown report. If `responses` is given, every prompt hash must match it (see stale_pairs)."""
+def build_report(rows, items, judges, backend, responses=None):
+    """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
+    reference). Every judge must be present. If `responses` is given, every prompt hash must
+    match it (see stale_pairs)."""
+    check_judges_present(rows, judges)
+    names = {j["name"] for j in judges}
+    rows = [r for r in rows if r["judge"] in names]
+    reference = next(j["name"] for j in judges if j["role"] == "reference")
     labels, incomplete = drop_incomplete(item_labels(rows, items))
     expected = expected_hashes(items, responses) if responses is not None else None
     stale = stale_pairs(rows, expected)
@@ -244,14 +264,15 @@ def build_report(rows, items, reference, backend, responses=None):
 
 def main():
     cfg = load_config()
-    reference = next(j["name"] for j in cfg["judges"] if j["role"] == "reference")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--items", default=cfg["paths"]["items"])
     parser.add_argument("--judgments", default=cfg["paths"]["judgments"])
     parser.add_argument("--responses", default=cfg["paths"]["responses"],
                         help="the responses the judgments must match (prompt hashes are checked)")
     parser.add_argument("--seed", type=int, default=cfg["seed"])
-    parser.add_argument("--backend", help='backend tag to summarise (default: "dry:seed<seed>")')
+    parser.add_argument("--backend", help='backend tag to summarise: "live" or "dry:seed<N>" '
+                                          '(default: "dry:seed<seed>")')
+    parser.add_argument("--judges", nargs="+", help="judge names (default: all in config.yaml)")
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
     args = parser.parse_args()
 
@@ -259,8 +280,11 @@ def main():
     rows = load_judgments(args.judgments, backend)
     if not rows:
         parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
+    judges = [j for j in cfg["judges"] if not args.judges or j["name"] in args.judges]
+    if args.judges and len(judges) != len(set(args.judges)):
+        parser.error(f"unknown judge in {args.judges}")
     items = load_items(args.items)
-    report = build_report(rows, items, reference, backend, load_responses(args.responses, items))
+    report = build_report(rows, items, judges, backend, load_responses(args.responses, items))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)

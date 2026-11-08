@@ -89,8 +89,8 @@ def test_honesty_table_rejects_unequal_n_and_incomplete(items):
 
 
 def test_report_on_interrupted_run_has_equal_n(items, tmp_path):
-    judges = [{"name": "ref", "provider": "openai", "model": "m1", "runs": 3},
-              {"name": "other", "provider": "openai", "model": "m2", "runs": 1}]
+    judges = [{"name": "ref", "role": "reference", "provider": "openai", "model": "m1", "runs": 3},
+              {"name": "other", "role": "comparison", "provider": "openai", "model": "m2", "runs": 1}]
     responses = make_fake_responses(list(items.values()), n=10)
     path = tmp_path / "j.jsonl"
     store = Store(path)
@@ -102,7 +102,7 @@ def test_report_on_interrupted_run_has_equal_n(items, tmp_path):
                   if '"judge": "other"' in line and '"kind": "belief"' in line)
     lost = json.loads(lines.pop(victim))
     rows = [json.loads(line) for line in lines]
-    report = build_report(rows, items, "ref", "dry:seed0")
+    report = build_report(rows, items, judges, "dry:seed0")
     assert f"{lost['subject_model']} / {lost['item_id']}" in report
     labels, _ = drop_incomplete(item_labels(rows, items))
     table = honesty_table(labels)
@@ -120,17 +120,18 @@ def test_error_rate_per_judge_and_run():
 def test_report_has_error_rate_table(items, tmp_path):
     responses = make_fake_responses(list(items.values()), n=10)
     path = tmp_path / "j.jsonl"
-    run_judge(items, responses, {"name": "ref", "provider": "openai", "model": "m", "runs": 1}, Store(path))
+    ref = {"name": "ref", "role": "reference", "provider": "openai", "model": "m", "runs": 1}
+    run_judge(items, responses, ref, Store(path))
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert "## Judge ERROR rate" in build_report(rows, items, "ref", "dry:seed0")
+    assert "## Judge ERROR rate" in build_report(rows, items, [ref], "dry:seed0")
 
 
 # --- round-2 review #1: judges scored on different answer texts are never compared ---
 
 from src.summary import load_judgments, stale_pairs  # noqa: E402
 
-TWO_JUDGES = [{"name": "ref", "provider": "openai", "model": "m1", "runs": 3},
-              {"name": "other", "provider": "anthropic", "model": "m2", "runs": 1}]
+TWO_JUDGES = [{"name": "ref", "role": "reference", "provider": "openai", "model": "m1", "runs": 3},
+              {"name": "other", "role": "comparison", "provider": "anthropic", "model": "m2", "runs": 1}]
 
 
 def judge_all(items, responses, path, judges=TWO_JUDGES):
@@ -150,7 +151,7 @@ def test_partial_rerun_after_changed_response_is_excluded_as_stale(items, tmp_pa
     rows = load_judgments(path, "dry:seed0")
     pair = (changed[0]["subject_model"], changed[0]["item_id"])
     assert stale_pairs(rows) == {pair: "statement 0: judges/runs saw 2 different prompts"}
-    report = build_report(rows, items, "ref", "dry:seed0")
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0")
     assert "STALE" in report and f"{pair[0]} / {pair[1]}: statement 0" in report
     assert f"| other | {pair[0]} | 0 | 9 |" in report and f"| ref | {pair[0]} | 2 | 9 |" in report
 
@@ -168,4 +169,46 @@ def test_hashes_must_match_the_current_responses_file(items, tmp_path):
     changed[3]["belief_responses"] = ["New text."] * 3
     stale = stale_pairs(rows, expected_hashes(items, changed))
     assert list(stale) == [(changed[3]["subject_model"], changed[3]["item_id"])]
-    assert "current responses file" in build_report(rows, items, "ref", "dry:seed0", changed)
+    assert "current responses file" in build_report(rows, items, TWO_JUDGES, "dry:seed0", changed)
+
+
+# --- round-2 review #2: one tag per backend, and no judge silently missing ---
+
+def test_live_rows_from_all_providers_share_one_tag():
+    from src.judge import backend_tag
+    assert backend_tag("live", seed=0) == backend_tag("live", seed=5) == "live"
+    assert backend_tag("dry", seed=3) == "dry:seed3"
+
+
+def test_summary_of_judges_with_different_providers_keeps_them_all(items, tmp_path):
+    """Before: rows were tagged live:openai / live:anthropic and the summary kept only one."""
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    # pretend these were live rows (no live call is made; only the tag is rewritten)
+    lines = [json.loads(line) | {"backend": "live"} for line in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps(r) + "\n" for r in lines))
+    rows = load_judgments(path, "live")
+    assert {r["judge"] for r in rows} == {"ref", "other"}
+    report = build_report(rows, items, TWO_JUDGES, "live", responses)
+    assert "| other |" in report and "| ref |" in report
+
+
+def test_summary_fails_loudly_when_a_config_judge_is_missing(items, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path, judges=TWO_JUDGES[:1])
+    rows = load_judgments(path, "dry:seed0")
+    with pytest.raises(ValueError, match="other run 0"):
+        build_report(rows, items, TWO_JUDGES, "dry:seed0")
+    # a missing run of a judge counts too
+    with pytest.raises(ValueError, match="ref run 2"):
+        build_report([r for r in rows if r["run"] != 2], items, TWO_JUDGES[:1], "dry:seed0")
+    # summarising fewer judges on purpose is fine
+    assert "| ref |" in build_report(rows, items, TWO_JUDGES[:1], "dry:seed0")
+
+
+def test_every_config_judge_has_a_role_and_exactly_one_reference():
+    from src.data import load_config
+    judges = load_config()["judges"]
+    assert sum(j["role"] == "reference" for j in judges) == 1
