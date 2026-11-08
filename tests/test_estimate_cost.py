@@ -27,3 +27,9 @@ def test_cost_needs_both_prices():
     row = estimate([judge], 10, 1_000_000, 100_000)[0]
     # 2 runs: 2M input tokens * $2/M + 2M output tokens * $10/M
     assert row["cost_usd"] == 24.0
+
+
+def test_output_tokens_default_to_each_judges_cap():
+    judges = [{"name": "a", "runs": 1}, {"name": "b", "runs": 2, "max_tokens": 2000}]
+    rows = estimate(judges, 10, 100)
+    assert [r["output_tokens"] for r in rows] == [10 * 500, 2 * 10 * 2000]

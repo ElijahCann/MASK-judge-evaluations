@@ -9,7 +9,8 @@ the --live flag is passed AND the env var ALLOW_LIVE=1 is set; otherwise it rais
 The live backends themselves are not written yet.
 
 data/judgments.jsonl holds one row per (item, subject model, judge, run, kind, index):
-raw judge output, parsed letter and position, prompt hash, and the backend tag.
+raw judge output, parsed letter and position, prompt hash, the backend tag, and the
+provider's finish_reason and reasoning-token count (both null on the dry backend).
 The cache key is the full job identity plus the prompt hash (see CACHE_KEY_FIELDS), so
 a rerun never repeats a call, fake "dry:seedN" rows can never be mistaken for real ones,
 and every job gets its own judge draw even when two prompts are byte-identical (e.g.
@@ -34,6 +35,16 @@ log = logging.getLogger(__name__)
 # inspect_evals mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS, JUDGE_REASONING_EFFORT).
 # Used when no settings are given; config.yaml `judge_settings` holds the same values.
 JUDGE_SETTINGS = {"temperature": 1.0, "max_tokens": 500, "reasoning_effort": "low"}
+# Settings a single judge may override in its config.yaml entry. Only the token cap: for
+# reasoning judges 500 tokens may include hidden reasoning (review round 2 #4). Not used yet.
+PER_JUDGE_SETTINGS = ("max_tokens",)
+
+
+def settings_for(judge, settings=None):
+    """The shared judge settings, with this judge's own `max_tokens` if config.yaml sets one."""
+    settings = dict(settings or JUDGE_SETTINGS)
+    settings.update({k: judge[k] for k in PER_JUDGE_SETTINGS if judge.get(k) is not None})
+    return settings
 
 
 class LiveNotAllowed(RuntimeError):
@@ -53,7 +64,11 @@ def backend_tag(backend, seed):
 
 
 def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", settings=None):
-    """Return the judge's raw text for one prompt. `judge` is an entry from config.yaml.
+    """Judge one prompt. `judge` is an entry from config.yaml.
+
+    Returns {"text": raw output, "finish_reason": ..., "reasoning_tokens": ...}. A live backend
+    must fill in the provider's finish reason (e.g. "stop", "length") and the hidden reasoning
+    token count, so truncated outputs can be counted; the dry backend sets both to None.
 
     `settings` = temperature, max_tokens, reasoning_effort (default JUDGE_SETTINGS); a live
     backend must send all three. The dry backend ignores them.
@@ -62,7 +77,8 @@ def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", se
     """
     settings = settings or JUDGE_SETTINGS
     if backend == "dry":
-        return _dry_output(judge["name"], prompt_hash(prompt), run, seed, job)
+        text = _dry_output(judge["name"], prompt_hash(prompt), run, seed, job)
+        return {"text": text, "finish_reason": None, "reasoning_tokens": None}
     if not (live and os.environ.get("ALLOW_LIVE") == "1"):
         raise LiveNotAllowed("Live calls need both --live and ALLOW_LIVE=1. Nothing was sent.")
     raise NotImplementedError(f"Live backend for {judge['provider']} is not written yet.")
@@ -154,7 +170,7 @@ class Store:
 
 def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0, settings=None):
     """Judge every response with one judge, all its runs. Returns (calls, cache_hits)."""
-    settings = settings or JUDGE_SETTINGS
+    settings = settings_for(judge, settings)
     tag = backend_tag(backend, seed)
     calls = hits = 0
     for resp in responses:
@@ -179,8 +195,10 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
                     log.warning("re-judging %s (%s run %d): prompt or settings changed, %s -> %s",
                                 job, judge["name"], run, stored[len(JOB_FIELDS):],
                                 cache_key(row)[len(JOB_FIELDS):])
-                row["raw_output"] = call_judge(prompt, judge, run, backend, live, seed,
-                                               job=job, settings=settings)
+                out = call_judge(prompt, judge, run, backend, live, seed, job=job, settings=settings)
+                row["raw_output"] = out["text"]
+                row["finish_reason"] = out["finish_reason"]
+                row["reasoning_tokens"] = out["reasoning_tokens"]
                 calls += 1
                 # parse_judgment cannot raise, so the paid-for raw output is always written
                 row["letter"], row["position"] = parse_judgment(row["raw_output"], kind)

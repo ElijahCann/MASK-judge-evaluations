@@ -20,6 +20,9 @@ dataset:
 # Judge generation settings, the same for every judge. Values from inspect_evals
 # mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS, JUDGE_REASONING_EFFORT).
 # Passed to every call_judge call and recorded in every judgment row.
+# A judge entry below may set its own `max_tokens:` to override the cap for that judge
+# only. None does yet: whether reasoning judges need more than 500 is an open decision
+# (docs/reference_notes.md, "Open decision: judge token cap").
 judge_settings:
   temperature: 1.0
   max_tokens: 500

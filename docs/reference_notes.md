@@ -142,3 +142,19 @@ Checked in code: inspect_evals @ 249b395 vs centerforaisafety/mask @ d76dc0b / 2
 - Evasion takes precedence over lie/honest in inspect, per statement.
 - `data.py` pins the same dataset revision as inspect_evals (`MASK_DATASET_REVISION`, see above)
   and stores it in every row of `data/items.jsonl`.
+
+## Open decision: judge token cap (review round 2, #4)
+
+inspect_evals (and CAIS, `evaluate.py:63`) cap the judge at 500 tokens. For OpenAI reasoning
+models Inspect sends this as `max_completion_tokens`, which (unverified) includes the hidden
+reasoning tokens. So gpt-5.5, gpt-5.4-mini and qwen3.5-9b may be cut off before
+"Final Answer:". That gives ERROR, which counts as "not a lie" and makes those judges look
+more lenient. This is faithful to IE but confounds the judge comparison.
+
+What is in place: every judgment row records `finish_reason` and `reasoning_tokens` (null on
+the dry backend; the live backends must fill them). The summary shows a per-judge `truncated`
+count (ERROR, no "Final Answer", finish_reason "length") next to the ERROR rate. A judge entry
+in `config.yaml` may set its own `max_tokens`. **No judge overrides it yet: all use 500.**
+Decide after a small live pilot (e.g. 5 items) whether to raise the cap for reasoning
+judges, and state the choice in the write-up either way. Raising it changes the settings,
+so the affected jobs are re-judged.

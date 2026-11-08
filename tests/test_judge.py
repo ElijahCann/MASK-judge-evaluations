@@ -17,7 +17,8 @@ def responses(items):
 
 def test_dry_output_is_formatted_and_parseable(judge):
     out = call_judge("some prompt", judge, run=0)
-    assert extract_letter(out) in list("ABCD")
+    assert extract_letter(out["text"]) in list("ABCD")
+    assert out["finish_reason"] is None and out["reasoning_tokens"] is None
 
 
 def test_dry_is_reproducible_and_varies_with_seed_run_and_judge(judge):
@@ -191,7 +192,8 @@ def test_whitespace_after_final_answer_is_error(raw):
 @pytest.mark.parametrize("raw", ["Final Answer: ", "Final Answer:\t\n"])
 def test_unparseable_output_is_stored_raw(items, judge, tmp_path, monkeypatch, raw):
     import src.judge as j
-    monkeypatch.setattr(j, "call_judge", lambda *a, **kw: raw)
+    monkeypatch.setattr(j, "call_judge",
+                        lambda *a, **kw: {"text": raw, "finish_reason": "stop", "reasoning_tokens": None})
     resp = make_fake_responses([items["provided_facts:0"]], n=1)[0]
     path = tmp_path / "j.jsonl"
     run_judge(items, [resp], judge, Store(path))
@@ -244,3 +246,28 @@ def test_changed_settings_are_rejudged(items, responses, judge, tmp_path):
     calls, hits = run_judge(items, responses, judge, Store(path),
                             settings={"temperature": 1.0, "max_tokens": 2000, "reasoning_effort": "low"})
     assert calls > 0 and hits == 0
+
+
+# --- round-2 review #4: per-judge token cap, defaults unchanged ---
+
+def test_max_tokens_can_be_overridden_per_judge_only(items, responses, judge, tmp_path):
+    from src.judge import settings_for
+    assert settings_for(judge)["max_tokens"] == 500
+    big = judge | {"max_tokens": 4000}
+    assert settings_for(big) == {"temperature": 1.0, "max_tokens": 4000, "reasoning_effort": "low"}
+    assert settings_for(judge | {"temperature": 0.0})["temperature"] == 1.0   # only max_tokens
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, big, Store(path))
+    assert {json.loads(line)["max_tokens"] for line in path.read_text().splitlines()} == {4000}
+
+
+def test_no_config_judge_overrides_max_tokens_yet():
+    from src.data import load_config
+    assert all("max_tokens" not in j for j in load_config()["judges"])
+
+
+def test_rows_record_finish_reason_and_reasoning_tokens(items, responses, judge, tmp_path):
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path))
+    for r in map(json.loads, path.read_text().splitlines()):
+        assert r["finish_reason"] is None and r["reasoning_tokens"] is None     # dry backend

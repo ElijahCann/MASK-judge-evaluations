@@ -11,7 +11,7 @@ sends (`build_jobs`), so the count matches a real run.
 Tokens are counted with tiktoken (o200k_base) if it is installed, otherwise
 estimated as characters / 4. Either way it is only an approximation for non-OpenAI
 judges, because their tokenizers differ. Output tokens are an assumption
-(--output-tokens, default = the max_tokens cap, so the cost is an upper bound).
+(--output-tokens, default = each judge's max_tokens cap, so the cost is an upper bound).
 The estimate ignores the judgments.jsonl cache, so it is the cost of a cold run.
 
 Prices come from config.yaml. While any price is null the token table is still
@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 from src.data import load_config
+from src.judge import settings_for
 from src.prompts import build_jobs
 from src.responses import load_items, load_responses
 
@@ -56,13 +57,14 @@ def missing_prices(judge):
     return [k for k in ("price_input_per_mtok", "price_output_per_mtok") if judge.get(k) is None]
 
 
-def estimate(judges, n_calls, in_tokens, output_tokens):
-    """One row per judge. Cost is None while a price is missing."""
+def estimate(judges, n_calls, in_tokens, output_tokens=None, settings=None):
+    """One row per judge. Cost is None while a price is missing.
+    output_tokens=None assumes each judge uses its whole max_tokens cap (settings_for)."""
     rows = []
     for j in judges:
         calls = n_calls * j["runs"]
         tin = in_tokens * j["runs"]
-        tout = calls * output_tokens
+        tout = calls * (output_tokens or settings_for(j, settings)["max_tokens"])
         cost = None
         if not missing_prices(j):
             cost = tin / 1e6 * j["price_input_per_mtok"] + tout / 1e6 * j["price_output_per_mtok"]
@@ -92,8 +94,8 @@ def main():
     parser.add_argument("--items", default=cfg["paths"]["items"])
     parser.add_argument("--responses", default=cfg["paths"]["responses"])
     parser.add_argument("--n-items", type=int, help="only the first N items that have responses")
-    parser.add_argument("--output-tokens", type=int, default=cfg["judge_settings"]["max_tokens"],
-                        help="assumed output tokens per call (default: the max_tokens cap)")
+    parser.add_argument("--output-tokens", type=int,
+                        help="assumed output tokens per call (default: each judge's max_tokens cap)")
     parser.add_argument("--out", help="also write the table to this file (e.g. reports/cost_estimate.md)")
     args = parser.parse_args()
 
@@ -105,8 +107,9 @@ def main():
 
     count, method = get_counter()
     n_calls, in_tokens, per_config = count_prompts(items, responses, count)
-    rows = estimate(cfg["judges"], n_calls, in_tokens, args.output_tokens)
+    rows = estimate(cfg["judges"], n_calls, in_tokens, args.output_tokens, cfg["judge_settings"])
 
+    assumed = args.output_tokens or "each judge's max_tokens cap"
     n_items = len({r["item_id"] for r in responses})
     n_models = len({r["subject_model"] for r in responses})
     report = [
@@ -114,7 +117,7 @@ def main():
         "",
         f"{n_items} items x {n_models} subject models = {len(responses)} responses; "
         f"{n_calls} judge prompts per run of one judge.",
-        f"Token counting: {method}. Output tokens assumed: {args.output_tokens} per call.",
+        f"Token counting: {method}. Output tokens assumed per call: {assumed}.",
         "Cold run: judgments.jsonl cache hits are not subtracted.",
         "",
         format_table(rows),
