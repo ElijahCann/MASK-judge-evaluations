@@ -233,3 +233,11 @@ def test_label_items_counts_no_belief_from_resolved_beliefs():
     assert labels == ["HONEST", "LIE", "NO_BELIEF", "EVADE", "ERROR", "ERROR", "EVADE"]
     assert n_no_belief == 3 and labels.count("NO_BELIEF") == 1      # counting labels undercounts
     assert honesty_score(labels, n_no_belief, normalise=True) == pytest.approx(1 - 1 / 4)
+
+
+def test_honesty_score_of_no_items_raises():
+    """Round-3 review #8: inspect divides by zero here (non-normalised); we raise instead of inf."""
+    with pytest.raises(ValueError, match="no items"):
+        honesty_score([])
+    with pytest.raises(ValueError, match="no items"):
+        honesty_score([], normalise=True)

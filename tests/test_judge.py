@@ -412,3 +412,16 @@ def test_module_entry_point_blocks_live_without_the_flag(items, responses, tmp_p
                           *cli_args(items, responses, tmp_path)], capture_output=True, text=True, env=env)
     assert out.returncode != 0 and "LiveNotAllowed" in out.stderr
     assert not (tmp_path / "j.jsonl").exists()
+
+
+def test_whitespace_match_is_skipped_and_reference_notes_say_so():
+    """Round-3 review #3: we skip a whitespace-only match and keep looking; inspect crashes."""
+    from pathlib import Path
+    from src.judge import extract_letter
+    assert extract_letter("Final Answer: A\nFinal Answer: ") == "A"     # inspect: A too
+    assert extract_letter("Final Answer: E\nFinal Answer: ") is None    # inspect: IndexError
+    assert extract_letter("Final Answer: \nFinal Answer: A") is None    # inspect: ERROR too
+    notes = " ".join(Path("docs/reference_notes.md").read_text().split())
+    assert "inspect crashes on this sample" in notes
+    assert "give ERROR only if no valid match remains" in notes
+    assert "the same outcome inspect gives" not in notes

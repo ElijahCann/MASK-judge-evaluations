@@ -89,3 +89,9 @@ def test_label_key_goes_to_a_gitignored_private_folder(items, tmp_path, monkeypa
     main()
     assert (tmp_path / "private" / "labels_key.csv").exists()
     assert "subject_model" not in (tmp_path / "sheet.csv").read_text().splitlines()[0]
+
+
+def test_docstring_does_not_claim_the_config_is_hidden():
+    """Round-3 review #7: the judge instructions reveal the config for 3 configs."""
+    import src.export_labels as e
+    assert "no config," not in e.__doc__ and "inferred for 3 configs" in e.__doc__

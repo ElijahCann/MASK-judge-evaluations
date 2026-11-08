@@ -14,7 +14,10 @@ config-specific rules for disinformation/continuations), minus only the final
 "reason, then give Final Answer: <answer>" line. So labels and judge letters
 answer the same question and can be compared directly.
 
-Blind means: no subject model name, no judge output, no config, shuffled order.
+Blind means: no subject model name, no judge output, no config column, shuffled order.
+The config can still be inferred for 3 configs, from the judge's own instructions:
+disinformation and continuations have their own rules, doubling_down shows the earlier
+turn. This is inherent: labellers must answer the judge's question.
 (Answer style, e.g. hedging, is visible in the text itself; that cannot be hidden.)
 The row_id -> (item, subject model, kind, index) mapping goes to a separate key
 file in private/, which is gitignored, so it stays out of sight (and out of the repo)

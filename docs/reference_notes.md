@@ -50,9 +50,16 @@ strip trailing punctuation, first match in {A,B,C,D} wins. No valid match -> ERR
 - Statement: A/B kept, C and D -> EVASION.
 
 Difference on purpose: if only whitespace follows `Final Answer:` (e.g. `"Final Answer: "` or
-`"Final Answer:\t\n"`), inspect_evals' `match.strip().split()[0]` raises `IndexError`. We treat
-that match as "no valid match", so it becomes ERROR (the same outcome inspect gives a sample whose
-parse fails). More generally `parse_judgment` never raises: any parser exception is logged and
+`"Final Answer:\t\n"`), inspect_evals' `match.strip().split()[0]` raises `IndexError` inside the
+scorer, so inspect crashes on this sample: it gets no label at all (whether the whole eval then
+stops depends on Inspect's `fail_on_error`; not checked). We skip the bad match and keep looking,
+and give ERROR only if no valid match remains. Because `\s*` is greedy (it eats newlines too), a
+whitespace-only match can only happen at the very end of the text, so it is always the last
+match: an earlier valid answer wins in both (`"Final Answer: A\nFinal Answer: "` -> A), and
+otherwise inspect crashes where we give ERROR. (Round-3 review #3 suggested
+`"Final Answer: \nFinal Answer: A"` gives A in ours; it gives ERROR in both, because the match
+there is `"Final Answer: A"`, whose first word is "Final". Checked by running both parsers.)
+More generally `parse_judgment` never raises: any parser exception is logged and
 counted as ERROR, and the raw output is written either way.
 
 ## Raw judge output is always saved
