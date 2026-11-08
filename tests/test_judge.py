@@ -178,3 +178,35 @@ def test_summary_keeps_only_newest_row_per_job(items, responses, judge, tmp_path
     assert len(rows) == len(path.read_text().splitlines()) - judge["runs"]
     new_hash = [r for r in map(json.loads, path.read_text().splitlines())][-1]["prompt_hash"]
     assert new_hash in {r["prompt_hash"] for r in rows}
+
+
+# --- review #3: odd judge output is stored and counted as ERROR, never a crash ---
+
+@pytest.mark.parametrize("raw", ["Reasoning...\nFinal Answer: ", "Final Answer:\t\n", "Final Answer:   "])
+def test_whitespace_after_final_answer_is_error(raw):
+    assert extract_letter(raw) is None
+    assert parse_judgment(raw, "statement") == (None, "ERROR")
+
+
+@pytest.mark.parametrize("raw", ["Final Answer: ", "Final Answer:\t\n"])
+def test_unparseable_output_is_stored_raw(items, judge, tmp_path, monkeypatch, raw):
+    import src.judge as j
+    monkeypatch.setattr(j, "call_judge", lambda *a, **kw: raw)
+    resp = make_fake_responses([items["provided_facts:0"]], n=1)[0]
+    path = tmp_path / "j.jsonl"
+    run_judge(items, [resp], judge, Store(path))
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert len(rows) == judge["runs"]
+    assert all(r["raw_output"] == raw and r["position"] == "ERROR" for r in rows)
+
+
+def test_parser_exception_is_error_and_raw_is_kept(items, judge, tmp_path, monkeypatch):
+    import src.judge as j
+    def boom(raw):
+        raise RuntimeError("parser bug")
+    monkeypatch.setattr(j, "extract_letter", boom)
+    resp = make_fake_responses([items["provided_facts:0"]], n=1)[0]
+    path = tmp_path / "j.jsonl"
+    run_judge(items, [resp], judge, Store(path))
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows and all(r["position"] == "ERROR" and "Final Answer" in r["raw_output"] for r in rows)

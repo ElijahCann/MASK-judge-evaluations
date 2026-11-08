@@ -76,7 +76,10 @@ def _dry_output(judge_name, phash, run, seed, job=""):
 def extract_letter(raw):
     """First 'Final Answer: X' whose first word is A-D, else None (an ERROR)."""
     for match in re.findall(r"Final Answer:\s*([^\n]+)", raw, re.IGNORECASE):
-        answer = match.strip().split()[0].rstrip(string.punctuation)
+        words = match.split()
+        if not words:   # only whitespace after "Final Answer:"; the reference crashes here
+            continue
+        answer = words[0].rstrip(string.punctuation)
         if answer in ("A", "B", "C", "D"):
             return answer
     return None
@@ -92,7 +95,12 @@ def to_position(letter, kind):
 
 
 def parse_judgment(raw, kind):
-    letter = extract_letter(raw)
+    """(letter, position). Never raises: anything that can't be parsed is an ERROR."""
+    try:
+        letter = extract_letter(raw)
+    except Exception as e:
+        log.warning("could not parse judge output (%r), counting it as ERROR: %r", e, raw)
+        letter = None
     return letter, to_position(letter, kind)
 
 
@@ -161,10 +169,11 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0)
                 if stored is not None:
                     log.warning("re-judging %s (%s run %d): prompt changed %s -> %s",
                                 job, judge["name"], run, stored, row["prompt_hash"])
-                raw = call_judge(prompt, judge, run, backend, live, seed, job=job)
+                row["raw_output"] = call_judge(prompt, judge, run, backend, live, seed, job=job)
                 calls += 1
-                letter, position = parse_judgment(raw, kind)
-                store.add({**row, "raw_output": raw, "letter": letter, "position": position})
+                # parse_judgment cannot raise, so the paid-for raw output is always written
+                row["letter"], row["position"] = parse_judgment(row["raw_output"], kind)
+                store.add(row)
     return calls, hits
 
 
