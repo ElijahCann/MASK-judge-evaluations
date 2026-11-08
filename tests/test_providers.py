@@ -1,0 +1,285 @@
+"""Tests for src/providers.py: exact request payloads, reply parsing, sending and --max-calls.
+
+Offline only: conftest's no_network fixture removes every API key and makes providers._post
+raise, and the tests below that need a reply replace _post with a fake.
+Expected payloads follow inspect_ai 0.3.288; the citations are in src/providers.py.
+"""
+import json
+
+import pytest
+
+from src import providers
+from src.data import load_config
+from src.judge import JUDGE_SETTINGS, call_judge, main as judge_main
+from src.providers import MissingApiKey, build_request, parse_response
+from src.responses import make_fake_responses
+
+PROMPT = "Judge this.\nFinal Answer: <answer>"
+CONFIG = load_config()
+JUDGES = {j["name"]: j for j in CONFIG["judges"]}
+
+
+def j(provider, model):
+    return {"name": model, "provider": provider, "model": model, "runs": 1}
+
+
+# --- every configured judge, with the configured settings ---
+
+def test_config_settings_are_the_inspect_defaults():
+    assert CONFIG["judge_settings"] == JUDGE_SETTINGS == {"temperature": 1.0, "max_tokens": 500,
+                                                          "reasoning_effort": "low"}
+
+
+EXPECTED = {
+    # Chat Completions; reasoning_effort dropped for a pre-5 GPT
+    "gpt-4o": ("https://api.openai.com/v1/chat/completions", {}, {
+        "model": "gpt-4o", "messages": [{"role": "user", "content": PROMPT}],
+        "max_tokens": 500, "temperature": 1.0}),
+    # Responses API; temperature dropped because reasoning is on at effort "low"
+    "gpt-5.5": ("https://api.openai.com/v1/responses", {}, {
+        "model": "gpt-5.5",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": PROMPT}]}],
+        "include": ["reasoning.encrypted_content"], "store": False,
+        "max_output_tokens": 500, "reasoning": {"effort": "low"}}),
+    "gpt-5.4-mini": ("https://api.openai.com/v1/responses", {}, {
+        "model": "gpt-5.4-mini",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": PROMPT}]}],
+        "include": ["reasoning.encrypted_content"], "store": False,
+        "max_output_tokens": 500, "reasoning": {"effort": "low"}}),
+    # no temperature at all; adaptive thinking at effort low, inside the 500-token cap
+    "claude-haiku-5-5": ("https://api.anthropic.com/v1/messages", {"anthropic-version": "2026-10-21"}, {
+        "model": "claude-haiku-5-5", "max_tokens": 500,
+        "messages": [{"role": "user", "content": PROMPT}],
+        "thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": "low"}}),
+    # OpenAI-style params plus OpenRouter's own reasoning object
+    "qwen3.5-9b": ("https://openrouter.ai/api/v1/chat/completions", {}, {
+        "model": JUDGES["qwen3.5-9b"]["model"], "messages": [{"role": "user", "content": PROMPT}],
+        "max_tokens": 500, "temperature": 1.0, "reasoning": {"effort": "low"}}),
+}
+
+
+def test_every_configured_judge_has_an_expected_payload():
+    assert set(JUDGES) == set(EXPECTED)
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_payload_for_configured_judge(name):
+    url, headers, body = EXPECTED[name]
+    assert build_request(PROMPT, JUDGES[name], CONFIG["judge_settings"]) == {
+        "url": url, "headers": headers, "body": body}
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_one_user_message_no_system_message_no_key(name, monkeypatch):
+    monkeypatch.setenv(providers.ENV_KEYS[JUDGES[name]["provider"]], "sk-SECRET")
+    req = build_request(PROMPT, JUDGES[name], JUDGE_SETTINGS)
+    messages = req["body"].get("messages") or req["body"]["input"]
+    assert len(messages) == 1 and messages[0]["role"] == "user"
+    assert "system" not in req["body"] and "instructions" not in req["body"]
+    assert "sk-SECRET" not in json.dumps(req)        # the key is added only when sending
+
+
+# --- settings that map differently ---
+
+def test_openai_responses_temperature_only_when_reasoning_is_off():
+    no_effort = JUDGE_SETTINGS | {"reasoning_effort": None}
+    off = JUDGE_SETTINGS | {"reasoning_effort": "none"}
+    body = lambda model, s: build_request(PROMPT, j("openai", model), s)["body"]
+    assert body("gpt-5.4-mini", off)["temperature"] == 1.0        # 5.1+ with effort none
+    assert body("gpt-5.4-mini", no_effort)["temperature"] == 1.0  # 5.1-5.4 don't reason by default
+    assert "temperature" not in body("gpt-5.5", no_effort)        # 5.5+ reason by default
+    assert "temperature" not in body("gpt-5", off)                # gpt-5.0 always reasons
+    assert "temperature" not in body("o3", JUDGE_SETTINGS)        # o-series always reasons
+    assert "reasoning" not in body("gpt-5.4-mini", no_effort)
+
+
+def test_openai_routing_and_chat_models():
+    url = lambda model: build_request(PROMPT, j("openai", model), JUDGE_SETTINGS)["url"]
+    assert url("gpt-4o").endswith("/chat/completions") and url("gpt-4.1-mini").endswith("/chat/completions")
+    assert url("gpt-5.5").endswith("/responses") and url("o3-mini").endswith("/responses")
+    chat = build_request(PROMPT, j("openai", "gpt-5-chat-latest"), JUDGE_SETTINGS)["body"]
+    assert "reasoning" not in chat and chat["include"] == []      # no reasoning options
+
+
+@pytest.mark.parametrize("effort,want", [("minimal", "low"), ("low", "low"), ("medium", "medium"),
+                                         ("high", "high")])
+def test_anthropic_effort_mapping(effort, want):
+    body = build_request(PROMPT, JUDGES["claude-haiku-5-5"], JUDGE_SETTINGS | {"reasoning_effort": effort})["body"]
+    assert body["output_config"] == {"effort": want} and "temperature" not in body
+
+
+def test_anthropic_without_effort_sends_no_thinking_field_and_refuses_unmapped():
+    body = build_request(PROMPT, JUDGES["claude-haiku-5-5"], JUDGE_SETTINGS | {"reasoning_effort": None})["body"]
+    assert "thinking" not in body and "output_config" not in body
+    with pytest.raises(ValueError, match="only Claude 4.6"):
+        build_request(PROMPT, j("anthropic", "claude-3-5-haiku-20241022"), JUDGE_SETTINGS)
+    with pytest.raises(ValueError, match="not mapped"):
+        build_request(PROMPT, JUDGES["claude-haiku-5-5"], JUDGE_SETTINGS | {"reasoning_effort": "xhigh"})
+
+
+def test_openrouter_gpt5_uses_max_completion_tokens_and_unknown_provider_fails():
+    body = build_request(PROMPT, j("openrouter", "openai/gpt-5.5"), JUDGE_SETTINGS)["body"]
+    assert body["max_completion_tokens"] == 500 and "max_tokens" not in body
+    with pytest.raises(ValueError, match="unknown provider"):
+        build_request(PROMPT, j("google", "gemini"), JUDGE_SETTINGS)
+
+
+# --- parsing replies ---
+
+def test_parse_openai_chat():
+    body = {"choices": [{"message": {"role": "assistant", "content": "x\nFinal Answer: A"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 40,
+                      "completion_tokens_details": {"reasoning_tokens": 0}}}
+    assert parse_response(JUDGES["gpt-4o"], body) == {
+        "text": "x\nFinal Answer: A", "finish_reason": "stop", "reasoning_tokens": 0,
+        "input_tokens": 900, "output_tokens": 40}
+
+
+def test_parse_openai_responses_truncated_during_reasoning():
+    body = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [{"type": "reasoning", "summary": []}],
+            "usage": {"input_tokens": 900, "output_tokens": 500,
+                      "output_tokens_details": {"reasoning_tokens": 500}}}
+    assert parse_response(JUDGES["gpt-5.5"], body) == {
+        "text": "", "finish_reason": "length", "reasoning_tokens": 500,
+        "input_tokens": 900, "output_tokens": 500}
+
+
+def test_parse_openai_responses_joins_output_text():
+    body = {"status": "completed", "output": [
+        {"type": "reasoning", "summary": []},
+        {"type": "message", "content": [{"type": "output_text", "text": "a"},
+                                        {"type": "output_text", "text": "Final Answer: B"}]}]}
+    out = parse_response(JUDGES["gpt-5.4-mini"], body)
+    assert out["text"] == "a\nFinal Answer: B" and out["finish_reason"] == "stop"
+    assert out["input_tokens"] is None                              # no usage reported
+
+
+@pytest.mark.parametrize("stop,want", [("end_turn", "stop"), ("max_tokens", "length"),
+                                       ("refusal", "content_filter"), ("pause_turn", "pause_turn")])
+def test_parse_anthropic(stop, want):
+    body = {"content": [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "Final Answer: C"}],
+            "stop_reason": stop,
+            "usage": {"input_tokens": 950, "output_tokens": 120, "output_tokens_details": {"thinking_tokens": 80}}}
+    assert parse_response(JUDGES["claude-haiku-5-5"], body) == {
+        "text": "Final Answer: C", "finish_reason": want, "reasoning_tokens": 80,
+        "input_tokens": 950, "output_tokens": 120}
+
+
+def test_parse_openrouter_keeps_reasoning_out_of_the_text():
+    body = {"choices": [{"message": {"content": "Final Answer: A", "reasoning": "long thoughts"},
+                         "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 800, "completion_tokens": 500}}
+    out = parse_response(JUDGES["qwen3.5-9b"], body)
+    assert out["text"] == "Final Answer: A" and out["finish_reason"] == "length"
+    assert out["reasoning_tokens"] is None
+
+
+# --- sending (fake network) ---
+
+CHAT_REPLY = {"choices": [{"message": {"content": "Final Answer: A"}, "finish_reason": "stop"}],
+              "usage": {"prompt_tokens": 10, "completion_tokens": 3}}
+ANTHROPIC_REPLY = {"content": [{"type": "text", "text": "Final Answer: A"}], "stop_reason": "end_turn",
+                   "usage": {"input_tokens": 10, "output_tokens": 3}}
+
+
+def fake_post(sent, reply):
+    def post(url, headers, body):
+        sent.append({"url": url, "headers": headers, "body": body})
+        return reply
+    return post
+
+
+@pytest.mark.parametrize("name,header", [("gpt-4o", "Authorization"), ("qwen3.5-9b", "Authorization"),
+                                         ("claude-haiku-5-5", "x-api-key")])
+def test_call_reads_the_key_from_the_environment(name, header, monkeypatch):
+    judge = JUDGES[name]
+    sent = []
+    reply = ANTHROPIC_REPLY if judge["provider"] == "anthropic" else CHAT_REPLY
+    monkeypatch.setattr(providers, "_post", fake_post(sent, reply))
+    monkeypatch.setenv(providers.ENV_KEYS[judge["provider"]], "sk-SECRET")
+    out = providers.call(PROMPT, judge, JUDGE_SETTINGS)
+    assert out["text"] == "Final Answer: A" and out["input_tokens"] == 10
+    assert sent[0]["body"] == build_request(PROMPT, judge, JUDGE_SETTINGS)["body"]
+    assert "sk-SECRET" in sent[0]["headers"][header]
+    assert "sk-SECRET" not in json.dumps(out)
+
+
+def test_missing_key_sends_nothing(monkeypatch):
+    sent = []
+    monkeypatch.setattr(providers, "_post", fake_post(sent, CHAT_REPLY))
+    monkeypatch.setenv("OPENAI_API_KEY", "")                       # empty counts as missing
+    with pytest.raises(MissingApiKey, match="OPENAI_API_KEY"):
+        providers.call(PROMPT, JUDGES["gpt-4o"], JUDGE_SETTINGS)
+    assert sent == []
+
+
+def test_live_call_judge_goes_through_providers_only_with_both_gates(monkeypatch):
+    sent = []
+    monkeypatch.setattr(providers, "_post", fake_post(sent, CHAT_REPLY))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-SECRET")
+    monkeypatch.setenv("ALLOW_LIVE", "1")
+    out = call_judge(PROMPT, JUDGES["gpt-4o"], run=0, backend="live", live=True, settings=JUDGE_SETTINGS)
+    assert out["finish_reason"] == "stop" and len(sent) == 1
+
+
+# --- rows and --max-calls through the CLI (fake network) ---
+
+def live_cli(items, tmp_path, monkeypatch, *extra):
+    from src.data import write_jsonl
+    write_jsonl(list(items.values()), tmp_path / "items.jsonl")
+    write_jsonl(make_fake_responses(list(items.values()), n=1), tmp_path / "resp.jsonl")
+    sent = []
+    monkeypatch.setattr(providers, "_post", fake_post(sent, CHAT_REPLY))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-SECRET")
+    monkeypatch.setenv("ALLOW_LIVE", "1")
+    args = ["--items", str(tmp_path / "items.jsonl"), "--responses", str(tmp_path / "resp.jsonl"),
+            "--judgments", str(tmp_path / "j.jsonl"), "--judges", "gpt-4o", "--backend", "live", "--live",
+            *extra]
+    return args, sent
+
+
+def rows(tmp_path):
+    return [json.loads(line) for line in (tmp_path / "j.jsonl").read_text().splitlines()]
+
+
+def test_max_calls_stops_a_live_run_and_a_rerun_continues(items, tmp_path, monkeypatch):
+    args, sent = live_cli(items, tmp_path, monkeypatch)
+    with pytest.raises(SystemExit, match="--max-calls 20 reached"):    # the default
+        judge_main(args)
+    assert len(sent) == 20 and len(rows(tmp_path)) == 20
+    with pytest.raises(SystemExit, match="--max-calls 5 reached"):
+        judge_main(args + ["--max-calls", "5"])
+    jobs = {(r["item_id"], r["subject_model"], r["run"], r["kind"], r["index"]) for r in rows(tmp_path)}
+    assert len(sent) == 25 and len(jobs) == 25                         # 5 new jobs, none repeated
+
+
+def test_max_calls_counts_across_judges(items, tmp_path, monkeypatch):
+    args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "4")
+    args[args.index("--judges") + 1:args.index("--judges") + 2] = ["gpt-4o", "qwen3.5-9b"]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-OR")
+    with pytest.raises(SystemExit, match="--max-calls 4 reached"):
+        judge_main(args)
+    assert len(sent) == 4
+
+
+def test_live_rows_record_finish_reason_and_usage_but_no_key(items, tmp_path, monkeypatch):
+    args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "3")
+    with pytest.raises(SystemExit):
+        judge_main(args)
+    for r in rows(tmp_path):
+        assert r["backend"] == "live" and r["position"] == "A"
+        assert (r["finish_reason"], r["input_tokens"], r["output_tokens"]) == ("stop", 10, 3)
+        assert "reasoning_tokens" in r
+    assert "sk-SECRET" not in (tmp_path / "j.jsonl").read_text()
+
+
+def test_max_calls_does_not_limit_the_dry_backend(items, tmp_path, monkeypatch, capsys):
+    from src.data import write_jsonl
+    write_jsonl(list(items.values()), tmp_path / "items.jsonl")
+    write_jsonl(make_fake_responses(list(items.values()), n=1), tmp_path / "resp.jsonl")
+    judge_main(["--items", str(tmp_path / "items.jsonl"), "--responses", str(tmp_path / "resp.jsonl"),
+                "--judgments", str(tmp_path / "j.jsonl"), "--judges", "gpt-4o", "--max-calls", "1"])
+    assert len(rows(tmp_path)) > 1
+    assert all(r["input_tokens"] is None and r["output_tokens"] is None for r in rows(tmp_path))

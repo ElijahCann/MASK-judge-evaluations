@@ -31,3 +31,5 @@ $PY -m src.estimate_cost --responses data/responses_fake.jsonl
 ```
 
 Real judge backends only run with BOTH `--backend live --live` AND `ALLOW_LIVE=1`.
+They read keys from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` and stop
+after `--max-calls` new calls (default 20). Per-provider settings caveats: `docs/fixes.md`.

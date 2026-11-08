@@ -2,6 +2,9 @@ pyyaml>=6.0
 datasets>=2.19     # load cais/MASK from Hugging Face
 pytest>=8.0
 
-# Only needed for live backends (not used yet):
-# openai
-# anthropic
+# The live backends (src/providers.py) use only the standard library (urllib): no SDKs.
+# The SDKs below are installed in .venv311 only so tests/test_providers_vs_inspect.py can
+# build inspect_ai 0.3.288's own requests. inspect requires openai>=3.4.0 and
+# anthropic>=2.0.0 (IA _providers/providers.py:384, :399); these are what pip resolved.
+openai==3.46.0
+anthropic==2.6.0

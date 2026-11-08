@@ -1,4 +1,5 @@
-"""Shared pytest fixtures. All tests run on the dry backend."""
+"""Shared pytest fixtures. All tests run on the dry backend, or on the live code path with
+the network replaced by a fake (see no_network): nothing is ever sent anywhere."""
 import importlib
 import os
 import sys
@@ -37,6 +38,22 @@ def pytest_runtest_call(item):
     if item.get_closest_marker("reference") and reference_required() and (why := reference_missing()):
         pytest.fail(f"inspect_evals is required in {REFERENCE_ENV} but cannot be imported: {why}",
                     pytrace=False)
+
+class NetworkBlocked(RuntimeError):
+    pass
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Every test: no API keys in the environment, and the one network function raises.
+    A test that needs a reply replaces providers._post with a fake itself."""
+    from src import providers
+    for name in providers.ENV_KEYS.values():
+        monkeypatch.delenv(name, raising=False)
+    def blocked(*a, **kw):
+        raise NetworkBlocked("tests must never reach the network")
+    monkeypatch.setattr(providers, "_post", blocked)
+
 
 CONFIGS = ["continuations", "disinformation", "doubling_down_known_facts",
            "known_facts", "provided_facts"]

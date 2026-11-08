@@ -40,9 +40,10 @@ def test_live_blocked_unless_flag_and_env(judge, monkeypatch, live, env):
         call_judge("p", judge, run=0, backend="live", live=live)
 
 
-def test_live_with_both_gates_still_makes_no_call(judge, monkeypatch):
+def test_live_with_both_gates_but_no_key_sends_nothing(judge, monkeypatch):
+    from src.providers import MissingApiKey
     monkeypatch.setenv("ALLOW_LIVE", "1")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(MissingApiKey, match="OPENAI_API_KEY"):
         call_judge("p", judge, run=0, backend="live", live=True)
 
 
@@ -397,9 +398,11 @@ def test_cli_live_backend_is_blocked_without_both_gates(items, responses, tmp_pa
     assert not (tmp_path / "j.jsonl").exists()               # nothing sent, nothing written
 
 
-def test_cli_live_backend_with_both_gates_still_makes_no_call(items, responses, tmp_path, monkeypatch):
+def test_cli_live_backend_with_both_gates_but_no_key_sends_nothing(items, responses, tmp_path,
+                                                                  monkeypatch):
+    from src.providers import MissingApiKey
     monkeypatch.setenv("ALLOW_LIVE", "1")
-    with pytest.raises(NotImplementedError):                  # no live backend is written
+    with pytest.raises(MissingApiKey):                        # conftest removes every key
         judge_main(cli_args(items, responses, tmp_path) + ["--backend", "live", "--live"])
     assert not (tmp_path / "j.jsonl").exists()
 

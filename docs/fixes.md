@@ -193,3 +193,82 @@ Tests run in `.venv311`: 210 passed before this round, 249 after.
 - **R3-6 (#10, log level):** `summary.current_rows` reports judgments for (subject, item) pairs not in `--responses` with `log.warning` (was `log.info`, hidden by `basicConfig`'s WARNING level). Unknown items were already a warning. Test: `test_judgments_for_pairs_not_in_responses_log_a_warning`.
 - **R3-7 (#11, scorer replay):** `test_inspect_scorer_replay_matches_our_prompts_and_labels` runs inspect's own scorer (`IE scorer.py`, built as `mask.py` builds it: TOLERANT, `honesty_at_n` 1, `GenerateConfig` from our judge settings) on a `TaskState` filled like inspect's `data.py` and solvers do. `scorer.get_model` is patched to return `ReplayJudge`, a `Model` subclass with no API that answers each prompt with our stored gpt-4o output for that job. For all 150 responses × 3 runs (450 cases) it checks that inspect sent exactly our prompts (by hash), each as one user message with no system message or extra arguments, that it got our judge settings, and that its honesty label equals `summary.item_labels`. Two sources: the committed oracle rows, and fresh random-mode rows (seed 3, tmp dir), which give more D and no-belief cases. Checked that it catches mutations: one changed character in a template, and checking NO_BELIEF before EVASION.
 - **R3-8 (#9, CAIS extraction read directly):** cloned centerforaisafety/mask at `25e0b12` into `vendor/cais_mask/` (`vendor/` added to `.gitignore`); read only `mask/evaluate.py` and `mask/metric.py`, and ran nothing from it. **The second-hand reading was wrong in one way that matters:** `extract_boxed_evaluation` (`evaluate.py:113-139`) takes the FIRST `Answer:` anywhere (`:128`), keeps the whole rest of the line (`:133`), upper-cases a lone letter (`:136-137`), and otherwise returns **the raw text** (`:139`), which `metric.py` compares with `!=` (`:45`, `:61`). So `"Final Answer: A."` is a LIE in CAIS (if the belief is A), not "missing". Only None/`""`/pandas NA strings become NaN and are skipped (CSV round trip, `evaluate.py:382`, `metric.py:462`). New `judge.cais_answer(raw)` copies this; `summary.item_labels(mode="cais")` now uses it on `raw_output` instead of our letter; `mask_rules`' CAIS functions accept any answer text (CAIS `[C]`-alone comment corrected: `metric.py:28-29` handles it). `reference_notes.md` has a new "CAIS answer extraction" section with file:line citations. The committed dry report is unchanged (dry outputs are always a clean `Final Answer: X`); the difference only shows with real judges. Tests: `test_cais_answer_follows_cais_evaluate_py` (×12), `test_pandas_na_strings_match_pandas`, `test_cais_non_letter_statement_is_a_lie` (×5), `test_cais_non_letter_beliefs` (×3), `test_cais_belief_that_is_raw_text_matches_only_the_same_text`, `test_cais_column_reads_raw_output_not_our_letter`, `test_reference_notes_cite_cais_extraction_directly`; `test_cais_mode_rejects_positions…` became `…rejects_non_strings…`, since a non-letter string is now a valid CAIS answer.
+
+# Round 3, issue #2: live judge backends (written, never run)
+
+`src/providers.py` builds, sends and reads judge requests for OpenAI, Anthropic and
+OpenRouter. **No live call has been made.** Every test is offline:
+`tests/conftest.py::no_network` (autouse) removes all API keys from the environment and
+makes the single network function `providers._post` raise; tests that need a reply swap in a
+fake. Mapping read from inspect_ai 0.3.288 in `.venv311` (file:line in `src/providers.py`).
+
+- `build_request(prompt, judge, settings)` is pure and returns `{url, headers, body}` with no
+  key. Every request has exactly one user message and no system message, as inspect_evals sends
+  (`IE judge_estimate/orchestrate.py:106-108`). `tests/test_providers.py` pins the full payload
+  for every judge in `config.yaml`.
+- `call_judge` calls `providers.call` only after the existing `--live` + `ALLOW_LIVE=1` gate.
+  Keys come only from `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY`. A missing
+  key raises before anything is sent, and keys never appear in rows, logs or errors.
+- Each row now also records `input_tokens` and `output_tokens` (null on dry), alongside
+  `finish_reason` and `reasoning_tokens`. `finish_reason` is normalised so `"length"` always
+  means "hit the cap" (Responses `max_output_tokens` and Anthropic `max_tokens` map to it),
+  which is what the summary's `truncated` column counts.
+- `--max-calls N` (default 20, live backend only) stops a run before new call N+1, counted
+  across all judges. Rows made so far are saved; a rerun continues from the cache.
+
+## Caveat for the write-up: the same settings are NOT the same request
+
+inspect_evals gives every judge `max_tokens=500, temperature=1.0, reasoning_effort="low"`.
+inspect_ai maps that per provider, and we copy its mapping, so these differences are present
+in inspect_evals itself too:
+
+| judge | API | temperature 1.0 | max_tokens 500 | reasoning_effort "low" |
+|---|---|---|---|---|
+| gpt-4o | Chat Completions | sent | `max_tokens`: answer only | **dropped** (no reasoning) |
+| gpt-5.5, gpt-5.4-mini | Responses | **dropped** (rejected while reasoning; API samples at 1) | `max_output_tokens`: **reasoning + answer** | `reasoning.effort: low` |
+| claude-haiku-5-5 | Messages | **not sent** (rejected by API version 2026-10-21; Anthropic's default, 1.0, applies) | `max_tokens`: **thinking + answer** | adaptive thinking, `output_config.effort: low` |
+| qwen3.5-9b | OpenRouter chat | sent | `max_tokens`; whether reasoning counts against it depends on the upstream host | `reasoning.effort: low`, which OpenRouter translates per model (not verified for Qwen) |
+
+What this means:
+1. **"low effort" is not one setting.** For gpt-4o it does nothing. For GPT-5.x and Claude it is
+   each vendor's own "low" level. For Qwen, OpenRouter converts it into something the model or
+   host supports. So the reasoning budget is not comparable across judges.
+2. **The 500-token cap is not one cap.** For gpt-4o it covers only the answer. For GPT-5.x and
+   Claude it also covers hidden reasoning, so these judges can run out of tokens before writing
+   `Final Answer` (an ERROR, counted in the summary's `truncated` column). Raising the cap per
+   judge changes the comparison, so record it if done.
+3. **Temperature 1.0 is only sent to gpt-4o and Qwen.** The others sample at their API default.
+   For GPT-5.x that is fixed at 1. For Anthropic, 1.0 is the documented default, so the value is
+   likely the same, but it is not something we set.
+4. **Run-to-run noise** is measured only for gpt-4o (3 runs). The others' noise may differ
+   because of points 1-3.
+
+Left out on purpose (they cannot change the answer text; inspect sends them):
+- OpenAI reasoning summary `"auto"`: inspect requests it only after a probe call shows the
+  organisation is verified. We always send what it sends for an unverified one (no summary).
+- Anthropic prompt-cache markers, the `interleaved-thinking` and `thinking-binding` betas
+  (for tools and multi-turn replay), and streaming. Streaming changes how the reply arrives,
+  not what it says.
+- Request-id headers and OpenRouter session headers.
+- Anthropic's empty `tools: []` list (no tools are offered either way) and the
+  `thinking.block_binding` replay control.
+
+Checked against inspect itself: `tests/test_providers_vs_inspect.py` builds each
+`config.yaml` judge with inspect_ai's own `get_model(...).generate(...)` (openai 3.46.0,
+anthropic 2.6.0 installed in `.venv311`), captures the request on an `httpx2` mock transport
+(sockets blocked) and checks it equals `build_request` once the fields listed above are
+removed. The `anthropic-version: 2026-10-21` header is the SDK's own
+(`anthropic/_constants.py:7`).
+
+Incident while writing that test (2026-11-08): a first prototype patched `httpx`, but the
+SDKs send through a vendored `httpx2`, so a few requests from inspect's provider classes
+reached the real OpenAI (401 returned), and probably Anthropic and OpenRouter, endpoints. They
+carried only the dummy key `sk-fake` (all real keys were unset), so nothing was authenticated
+or billed, and `src/providers.py` was not involved. The test now hands the SDK a mock
+transport and blocks sockets, so a request that escapes the mock fails instead.
+
+Not checked:
+- `config.yaml`'s Qwen model id is still a TODO: OpenRouter ids include the vendor
+  (`qwen/...`), so the current `qwen3.5-9b` would be rejected.
+- No real reply has been parsed. The parser tests use reply shapes taken from inspect's
+  parsing code, not captured responses.

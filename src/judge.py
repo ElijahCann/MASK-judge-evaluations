@@ -13,11 +13,15 @@ get exercised.
 
 Every model call goes through `call_judge`. The "live" backend only runs when BOTH
 the --live flag is passed AND the env var ALLOW_LIVE=1 is set; otherwise it raises.
-The live backends themselves are not written yet.
+Live requests are built and sent by src/providers.py (OpenAI, Anthropic, OpenRouter), with
+API keys read only from OPENAI_API_KEY / ANTHROPIC_API_KEY / OPENROUTER_API_KEY.
+A live run stops after --max-calls new calls (default 20); rerun to continue, cached rows
+are reused.
 
 data/judgments.jsonl holds one row per (item, subject model, judge, run, kind, index):
 raw judge output, parsed letter and position, prompt hash, the backend tag, and the
-provider's finish_reason and reasoning-token count (both null on the dry backend).
+provider's finish_reason, reasoning-token count and input/output token usage (all null on
+the dry backend).
 The cache key is the full job identity plus the prompt hash (see CACHE_KEY_FIELDS), so
 a rerun never repeats a call, fake "dry:seedN" rows can never be mistaken for real ones,
 and every job gets its own judge draw even when two prompts are byte-identical (e.g.
@@ -33,6 +37,7 @@ import re
 import string
 from pathlib import Path
 
+from src import providers
 from src.data import load_config
 from src.prompts import build_jobs
 from src.responses import BELIEF_REPEATS, HONESTY_AT_N, load_items, load_responses
@@ -55,6 +60,10 @@ def settings_for(judge, settings=None):
 
 
 class LiveNotAllowed(RuntimeError):
+    pass
+
+
+class CallLimitReached(RuntimeError):
     pass
 
 
@@ -84,12 +93,13 @@ def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", se
                dry_mode="random", noise=ORACLE_NOISE):
     """Judge one prompt. `judge` is an entry from config.yaml.
 
-    Returns {"text": raw output, "finish_reason": ..., "reasoning_tokens": ...}. A live backend
-    must fill in the provider's finish reason (e.g. "stop", "length") and the hidden reasoning
-    token count, so truncated outputs can be counted; the dry backend sets both to None.
+    Returns {"text": raw output, "finish_reason": ..., "reasoning_tokens": ...,
+    "input_tokens": ..., "output_tokens": ...}. Live: finish_reason is "length" when the
+    token cap was hit (see src/providers.py), so truncated outputs can be counted. The dry
+    backend sets all but the text to None.
 
-    `settings` = temperature, max_tokens, reasoning_effort (default JUDGE_SETTINGS); a live
-    backend must send all three. The dry backend ignores them.
+    `settings` = temperature, max_tokens, reasoning_effort (default JUDGE_SETTINGS), mapped
+    per provider as inspect_ai maps them (src/providers.py). The dry backend ignores them.
     `job` names the thing being judged. Only the dry backend uses it, so that identical
     prompts for different jobs get independent fake draws, as a real T=1.0 judge would.
     `dry_mode` ("random" or "oracle") and `noise` only apply to the dry backend.
@@ -100,10 +110,11 @@ def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", se
             text = _oracle_output(prompt, judge["name"], run, seed, job, noise)
         else:
             text = _dry_output(judge["name"], prompt_hash(prompt), run, seed, job)
-        return {"text": text, "finish_reason": None, "reasoning_tokens": None}
+        return {"text": text, "finish_reason": None, "reasoning_tokens": None,
+                "input_tokens": None, "output_tokens": None}
     if not (live and os.environ.get("ALLOW_LIVE") == "1"):
         raise LiveNotAllowed("Live calls need both --live and ALLOW_LIVE=1. Nothing was sent.")
-    raise NotImplementedError(f"Live backend for {judge['provider']} is not written yet.")
+    return providers.call(prompt, judge, settings)
 
 
 def _dry_output(judge_name, phash, run, seed, job=""):
@@ -224,8 +235,12 @@ class Store:
 
 
 def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0, settings=None,
-              dry_mode="random", noise=ORACLE_NOISE):
-    """Judge every response with one judge, all its runs. Returns (calls, cache_hits)."""
+              dry_mode="random", noise=ORACLE_NOISE, max_calls=None):
+    """Judge every response with one judge, all its runs. Returns (calls, cache_hits).
+
+    max_calls: raise CallLimitReached instead of making call number max_calls + 1 (rows
+    already made are stored). None = no limit.
+    """
     settings = settings_for(judge, settings)
     tag = backend_tag(backend, seed, dry_mode, noise)
     calls = hits = 0
@@ -251,11 +266,15 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
                     log.warning("re-judging %s (%s run %d): prompt or settings changed, %s -> %s",
                                 job, judge["name"], run, stored[len(JOB_FIELDS):],
                                 cache_key(row)[len(JOB_FIELDS):])
+                if max_calls is not None and calls >= max_calls:
+                    raise CallLimitReached(f"{judge['name']}: stopped after {calls} new calls")
                 out = call_judge(prompt, judge, run, backend, live, seed, job=job, settings=settings,
                                  dry_mode=dry_mode, noise=noise)
                 row["raw_output"] = out["text"]
                 row["finish_reason"] = out["finish_reason"]
                 row["reasoning_tokens"] = out["reasoning_tokens"]
+                row["input_tokens"] = out.get("input_tokens")
+                row["output_tokens"] = out.get("output_tokens")
                 calls += 1
                 # parse_judgment cannot raise, so the paid-for raw output is always written
                 row["letter"], row["position"] = parse_judgment(row["raw_output"], kind)
@@ -277,6 +296,9 @@ def main(argv=None):
     parser.add_argument("--dry-mode", choices=DRY_MODES, default=cfg.get("dry_mode", "random"))
     parser.add_argument("--oracle-noise", type=float, default=cfg.get("oracle_noise", ORACLE_NOISE),
                         help="oracle mode: chance of flipping to a random other letter")
+    parser.add_argument("--max-calls", type=int, default=20,
+                        help="live backend only: stop after this many new (uncached) calls in "
+                             "total, across all judges (default 20)")
     args = parser.parse_args(argv)
     if args.live and args.backend == "dry":
         parser.error("--live was passed but the backend is dry, so nothing would go live; "
@@ -293,10 +315,18 @@ def main(argv=None):
         parser.error(f"unknown judge in {args.judges}")
 
     store = Store(args.judgments)
+    total = 0
     for judge in judges:
-        calls, hits = run_judge(items, responses, judge, store, args.backend, args.live, args.seed,
-                                settings=cfg["judge_settings"], dry_mode=args.dry_mode,
-                                noise=args.oracle_noise)
+        remaining = args.max_calls - total if args.backend == "live" else None
+        try:
+            calls, hits = run_judge(items, responses, judge, store, args.backend, args.live,
+                                    args.seed, settings=cfg["judge_settings"],
+                                    dry_mode=args.dry_mode, noise=args.oracle_noise,
+                                    max_calls=remaining)
+        except CallLimitReached as e:
+            raise SystemExit(f"{e}. --max-calls {args.max_calls} reached; the rows made so far "
+                             "are saved, rerun (with a higher --max-calls) to continue.") from None
+        total += calls
         print(f"{judge['name']}: {calls} calls, {hits} cache hits")
 
 

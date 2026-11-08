@@ -1,0 +1,251 @@
+"""Live judge backends: the exact request each provider gets, and how its reply is read.
+
+Only src/judge.py::call_judge uses this module, and only after the --live + ALLOW_LIVE=1
+check. Nothing here runs on the dry backend.
+
+    build_request(prompt, judge, settings) -> {"url", "headers", "body"}   pure, no API key
+    parse_response(judge, body)            -> {"text", "finish_reason", "reasoning_tokens",
+                                               "input_tokens", "output_tokens"}
+    call(prompt, judge, settings)          build, add the key from the environment, send, parse
+
+The request is what inspect_ai 0.3.288 (the version inspect_evals 249b395 pulls in) sends for
+inspect_evals' judge call: ONE user message and no system message
+(inspect_evals mask/judge_estimate/orchestrate.py:106-108), with
+GenerateConfig(max_tokens, temperature, reasoning_effort) (mask.py:105-109). Citations
+`IA <file>:N` point into .venv311/lib/python3.11/site-packages/inspect_ai/model/.
+Fields inspect adds that cannot change the judge's answer (prompt caching, request ids,
+streaming, thinking-replay betas) are left out; docs/fixes.md lists them and lists which
+settings mean different things for different providers.
+
+finish_reason is normalised so that "length" always means "hit the token cap" (the summary
+counts truncated ERRORs by it): OpenAI chat and OpenRouter already say "length"; the
+OpenAI Responses API's incomplete "max_output_tokens" and Anthropic's "max_tokens" are
+mapped to it, as inspect does (IA _openai_responses.py:1117, IA _providers/anthropic.py:5614).
+"""
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+
+ENV_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY"}
+OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+# The API version the anthropic SDK >= 2.0 sends; under it temperature/top_p/top_k are
+# rejected for every model (IA _providers/anthropic.py:1429-1437).
+ANTHROPIC_VERSION = "2026-10-21"
+TIMEOUT_SECONDS = 120
+
+
+class MissingApiKey(RuntimeError):
+    pass
+
+
+# --- OpenAI -----------------------------------------------------------------
+
+def _gpt_version(model):
+    """(major, minor) of "gpt-N[.M]" in the name, else None (IA _openai.py:136-148)."""
+    m = re.search(r"gpt-(\d)(?!\d)(?:\.(\d+))?", model.lower())
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else None
+
+
+def _is_o_series(model):
+    # IA _openai.py:190-194
+    name = model.lower()
+    return bool(re.match(r"^o\d+", name)) or ("gpt" not in name and bool(re.search(r"o\d+", name)))
+
+
+def _uses_responses_api(model):
+    """o-series and gpt-5+ go to the Responses API, older GPTs to Chat Completions
+    (IA _providers/openai.py:207-216, num_choices is unset)."""
+    version = _gpt_version(model)
+    return _is_o_series(model) or (version is not None and version >= (5, 0))
+
+
+def build_openai_request(prompt, judge, settings):
+    model = judge["model"]
+    if not _uses_responses_api(model):
+        # IA _openai.py:598-624 (openai_completion_params), then
+        # IA _providers/openai_completions.py:169-201: an older GPT keeps max_tokens and
+        # temperature; reasoning_effort is deleted (:198-201), so it has no effect on gpt-4o.
+        body = {"model": model,
+                "messages": [{"role": "user", "content": prompt}],   # IA _openai.py:510-520
+                "max_tokens": settings["max_tokens"],
+                "temperature": settings["temperature"]}
+        return {"url": OPENAI_CHAT_URL, "headers": {}, "body": body}
+
+    # Responses API: IA _providers/openai_responses.py:522-698 (completion_params_responses)
+    version = _gpt_version(model)
+    effort = settings["reasoning_effort"]
+    has_reasoning_options = "-chat" not in model.lower()          # IA _providers/openai.py:457-462
+    always_reasons = _is_o_series(model) or version == (5, 0)     # IA _openai.py:169-187
+    reasoning_enabled = always_reasons or (
+        version is not None and version >= (5, 1)
+        and (effort not in (None, "none") or (effort is None and version >= (5, 5))))  # :583-590
+    body = {"model": model,
+            # IA _openai_responses.py:362-380, :528-546: one user message, text as input_text
+            "input": [{"type": "message", "role": "user",
+                       "content": [{"type": "input_text", "text": prompt}]}],
+            "include": ["reasoning.encrypted_content"] if has_reasoning_options else [],  # :564-567
+            "store": False,                                                             # :565
+            "max_output_tokens": settings["max_tokens"]}                                # :570
+    if not reasoning_enabled:
+        body["temperature"] = settings["temperature"]       # :597-599; dropped when reasoning
+    if effort is not None and has_reasoning_options:
+        # :634-663. inspect also asks for summary "auto" when the organisation is verified
+        # (probed with a test call, IA _providers/openai.py:757-790); we always send what it
+        # sends for an unverified one (IA _providers/openai.py:581-584 sets summary "none",
+        # so :651-652 adds none). The summary is not answer text.
+        body["reasoning"] = {"effort": effort}
+    return {"url": OPENAI_RESPONSES_URL, "headers": {}, "body": body}
+
+
+# --- Anthropic --------------------------------------------------------------
+
+def _is_claude_frontier(model):
+    """Claude 4.6+ or any Claude 5 (IA _providers/anthropic.py:1893-1896, :1925-1932, :2747-2758)."""
+    return re.search(r"claude-[a-zA-Z]+-(4-[6-9]|5)", model) is not None
+
+
+# reasoning_effort -> output_config.effort (IA _providers/anthropic.py:2699-2720)
+ANTHROPIC_EFFORT = {"minimal": "low", "low": "low", "medium": "medium", "high": "high"}
+
+
+def build_anthropic_request(prompt, judge, settings):
+    # IA _providers/anthropic.py:1412-1530 (completion_config). Temperature is NOT sent:
+    # inspect only warns about it (:1437-1444), so every Claude judge samples at the API default.
+    model, effort = judge["model"], settings["reasoning_effort"]
+    if not _is_claude_frontier(model):
+        raise ValueError(f"{model}: only Claude 4.6+ / 5 is mapped (older Claude uses a "
+                         "token budget for thinking, which is not implemented)")
+    body = {"model": model, "max_tokens": settings["max_tokens"],          # :1426-1427
+            "messages": [{"role": "user", "content": prompt}]}
+    if effort is not None and effort != "none":
+        if effort not in ANTHROPIC_EFFORT:
+            raise ValueError(f"reasoning_effort {effort!r} is not mapped for Anthropic")
+        # adaptive thinking at that effort (:1458-1463); thinking counts against max_tokens
+        body["thinking"] = {"type": "adaptive", "display": "summarized"}
+        body["output_config"] = {"effort": ANTHROPIC_EFFORT[effort]}
+    headers = {"anthropic-version": ANTHROPIC_VERSION}
+    return {"url": ANTHROPIC_URL, "headers": headers, "body": body}
+
+
+# --- OpenRouter -------------------------------------------------------------
+
+def build_openrouter_request(prompt, judge, settings):
+    # IA _providers/openrouter.py:372-422 on top of IA _providers/openai_compatible.py:469-480:
+    # OpenAI-style params, but reasoning_effort is moved into OpenRouter's own "reasoning"
+    # object (:376-378, :391-397). inspect passes it as extra_body, i.e. top-level body fields.
+    model = judge["model"]
+    body = {"model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": settings["max_tokens"],
+            "temperature": settings["temperature"]}
+    version = _gpt_version(model)
+    if _is_o_series(model) or (version is not None and version >= (5, 0)):
+        body["max_completion_tokens"] = body.pop("max_tokens")   # openai_compatible.py:477-478
+    effort = settings["reasoning_effort"]
+    if effort is not None:
+        body["reasoning"] = {"effort": "xhigh" if effort == "max" else effort}
+    return {"url": OPENROUTER_URL, "headers": {}, "body": body}
+
+
+BUILDERS = {"openai": build_openai_request, "anthropic": build_anthropic_request,
+            "openrouter": build_openrouter_request}
+
+
+def build_request(prompt, judge, settings):
+    """The exact request for one judge call. Pure: no network, no API key."""
+    if judge["provider"] not in BUILDERS:
+        raise ValueError(f"unknown provider {judge['provider']!r}")
+    return BUILDERS[judge["provider"]](prompt, judge, settings)
+
+
+# --- reading the reply ------------------------------------------------------
+
+def _parse_chat(body):
+    """OpenAI Chat Completions and OpenRouter. Reasoning text (OpenRouter `reasoning`) is
+    not part of the answer text, as in inspect."""
+    choice = body["choices"][0]
+    usage = body.get("usage") or {}
+    details = usage.get("completion_tokens_details") or {}
+    return {"text": choice["message"].get("content") or "",
+            "finish_reason": choice.get("finish_reason"),
+            "reasoning_tokens": details.get("reasoning_tokens"),      # IA _openai.py:1222-1223
+            "input_tokens": usage.get("prompt_tokens"),
+            "output_tokens": usage.get("completion_tokens")}
+
+
+def _parse_responses(body):
+    """OpenAI Responses API: answer = output_text parts of the message items, joined by
+    newlines as inspect's ChatMessage.text does (IA _chat_message.py:110-116)."""
+    texts = [part["text"] for item in body.get("output", []) if item.get("type") == "message"
+             for part in item.get("content", []) if part.get("type") == "output_text"]
+    reason = (body.get("incomplete_details") or {}).get("reason")
+    finish = {"max_output_tokens": "length", "content_filter": "content_filter"}.get(reason, "stop")
+    usage = body.get("usage") or {}
+    return {"text": "\n".join(texts), "finish_reason": finish,
+            "reasoning_tokens": (usage.get("output_tokens_details") or {}).get("reasoning_tokens"),
+            "input_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens")}
+
+
+def _parse_anthropic(body):
+    """Answer = the text blocks (thinking blocks are not answer text)."""
+    texts = [b["text"] for b in body.get("content", []) if b.get("type") == "text"]
+    stop = body.get("stop_reason")
+    finish = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length",
+              "refusal": "content_filter"}.get(stop, stop)     # IA _providers/anthropic.py:5608-5620
+    usage = body.get("usage") or {}
+    return {"text": "\n".join(texts), "finish_reason": finish,
+            # IA _providers/anthropic.py:4466-4468; null if the API does not report it
+            "reasoning_tokens": (usage.get("output_tokens_details") or {}).get("thinking_tokens"),
+            "input_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens")}
+
+
+def parse_response(judge, body):
+    if judge["provider"] == "anthropic":
+        return _parse_anthropic(body)
+    if judge["provider"] == "openai" and _uses_responses_api(judge["model"]):
+        return _parse_responses(body)
+    return _parse_chat(body)
+
+
+# --- sending ----------------------------------------------------------------
+
+def api_key(provider):
+    """The key from its environment variable. Never printed or stored."""
+    name = ENV_KEYS[provider]
+    key = os.environ.get(name)
+    if not key:
+        raise MissingApiKey(f"set {name} to call {provider}. Nothing was sent.")
+    return key
+
+
+def auth_headers(provider, key):
+    if provider == "anthropic":
+        return {"x-api-key": key}
+    return {"Authorization": f"Bearer {key}"}
+
+
+def _post(url, headers, body):
+    """The only line that touches the network. tests/conftest.py replaces it."""
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"content-type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        # the error body is the provider's message; the request headers (with the key) are not shown
+        raise RuntimeError(f"{url} returned HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+
+
+def call(prompt, judge, settings):
+    """Send one judge request and read the reply."""
+    request = build_request(prompt, judge, settings)
+    headers = request["headers"] | auth_headers(judge["provider"], api_key(judge["provider"]))
+    return parse_response(judge, _post(request["url"], headers, request["body"]))
