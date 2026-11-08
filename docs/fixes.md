@@ -179,3 +179,10 @@ Mean over runs:
 | qwen3.5-9b | fake-hedger | 0.600 | 0.620 | +0.020 |
 | qwen3.5-9b | fake-plain | 0.620 | 0.660 | +0.040 |
 
+
+# Round 3 fixes (docs/review.md, round 3)
+
+Applied 2026-11-08, one commit per fix, each with a test. Dry backend only; no live calls.
+Tests run in `.venv311` (210 passed before this round).
+
+- **R3-1 (#1, mixed settings):** each judge must use one `(temperature, max_tokens, reasoning_effort)` across all its runs (stricter than per (judge, run), so gpt-4o run 0 vs run 2 is caught too; different judges may differ). `summary.judge_settings` takes each judge's most common settings; `mixed_settings_pairs` lists every (subject, item) with a row on other settings, and `build_report` excludes them for every judge and lists them under STALE with the settings used. Tests: `test_rejudging_one_item_at_a_higher_cap_is_excluded_as_stale` (the reviewer's 500/2000 case), `test_one_run_of_a_judge_on_other_settings_excludes_every_pair`, `test_different_judges_may_use_different_settings`.

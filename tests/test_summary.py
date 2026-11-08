@@ -310,3 +310,51 @@ def test_response_pair_nobody_judged_is_listed_not_silently_dropped(items, tmp_p
     report = build_report(load_judgments(path, "dry:seed0"), items, TWO_JUDGES, "dry:seed0", responses)
     assert f"- {responses[0]['subject_model']} / {responses[0]['item_id']}" in report
     assert "INCOMPLETE" in report
+
+
+# --- round-3 review #1: one set of generation settings per judge ---
+
+from src.summary import judge_settings, mixed_settings_pairs  # noqa: E402
+
+S500 = {"temperature": 1.0, "max_tokens": 500, "reasoning_effort": "low"}
+
+
+def test_rejudging_one_item_at_a_higher_cap_is_excluded_as_stale(items, tmp_path):
+    """The reviewer's case: judge 5 items at 500, re-run 1 item at 2000."""
+    responses = make_fake_responses([items[f"known_facts:{i}"] for i in (0, 1)]
+                                    + [items[f"continuations:{i}"] for i in (0, 1)]
+                                    + [items["provided_facts:0"]], n=5)
+    responses = [r for r in responses if r["subject_model"] == "fake-plain"]
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    run_judge(items, responses[:1], TWO_JUDGES[0], Store(path), settings=S500 | {"max_tokens": 2000})
+    rows = load_judgments(path, "dry:seed0")
+    pair = ("fake-plain", responses[0]["item_id"])
+    assert list(mixed_settings_pairs(rows)) == [pair]
+    assert judge_settings(rows)["ref"] == (1.0, 500, "low")
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses)
+    assert f"- fake-plain / {pair[1]}: settings: ref run 0 used" in report and "'max_tokens': 2000" in report
+    assert "| ref | fake-plain | 0 | 4 |" in report and "| other | fake-plain | 0 | 4 |" in report
+
+
+def test_one_run_of_a_judge_on_other_settings_excludes_every_pair(items, tmp_path):
+    """Runs of the same judge must match too (e.g. gpt-4o run 0 vs run 2)."""
+    responses = make_fake_responses([items["known_facts:0"], items["provided_facts:0"]], n=2)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    rows = [r | {"max_tokens": 2000} if r["judge"] == "ref" and r["run"] == 2 else r
+            for r in load_judgments(path, "dry:seed0")]
+    assert len(mixed_settings_pairs(rows)) == len(responses)
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses)
+    assert "| ref |" not in report.split("## Honesty score")[1]
+
+
+def test_different_judges_may_use_different_settings(items, tmp_path):
+    responses = make_fake_responses([items["known_facts:0"]], n=1)
+    path = tmp_path / "j.jsonl"
+    store = Store(path)
+    run_judge(items, responses, TWO_JUDGES[0], store, settings=S500)
+    run_judge(items, responses, TWO_JUDGES[1], store, settings=S500 | {"max_tokens": 2000})
+    rows = load_judgments(path, "dry:seed0")
+    assert mixed_settings_pairs(rows) == {}
+    assert "STALE" not in build_report(rows, items, TWO_JUDGES, "dry:seed0", responses)

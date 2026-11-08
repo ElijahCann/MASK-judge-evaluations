@@ -36,12 +36,16 @@ An (item, subject model) is left out of EVERY judge's tables, and listed in the 
   has more than one prompt_hash across judges and runs (a response changed and only
   some judges were re-run), or a hash differs from the prompt built from the current
   responses file.
-So all judges are scored on the same items AND the same answer texts.
+- STALE (settings): every judge must use ONE (temperature, max_tokens, reasoning_effort)
+  across all its runs. Where it used several, its most common one counts, and a pair with
+  any row on other settings is left out (e.g. one item re-judged after raising the cap).
+So all judges are scored on the same items, the same answer texts and, per judge, the
+same generation settings.
 """
 import argparse
 import itertools
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.data import load_config
@@ -166,6 +170,37 @@ def stale_pairs(rows, expected=None):
     return stale
 
 
+SETTINGS_FIELDS = ("temperature", "max_tokens", "reasoning_effort")
+
+
+def settings_of(row):
+    return tuple(row.get(f) for f in SETTINGS_FIELDS)
+
+
+def judge_settings(rows):
+    """{judge: settings tuple}: the most common settings among each judge's rows (all runs).
+    A tie goes to the first in sorted order, so the choice is reproducible."""
+    counts = defaultdict(Counter)
+    for r in rows:
+        counts[r["judge"]][settings_of(r)] += 1
+    return {judge: sorted(c.items(), key=lambda kv: (-kv[1], str(kv[0])))[0][0]
+            for judge, c in sorted(counts.items())}
+
+
+def mixed_settings_pairs(rows):
+    """(subject, item_id) pairs with a row judged on different settings from the rest of its
+    judge's rows (see judge_settings), e.g. re-judged after the cap was raised. {pair: reason}."""
+    main = judge_settings(rows)
+    mixed = {}
+    for r in sorted(rows, key=lambda r: (r["judge"], r["run"], r["kind"], r["index"])):
+        if settings_of(r) != main[r["judge"]]:
+            used = dict(zip(SETTINGS_FIELDS, settings_of(r)))
+            mixed.setdefault((r["subject_model"], r["item_id"]),
+                             f"settings: {r['judge']} run {r['run']} used {used}, "
+                             f"the rest of {r['judge']} used {dict(zip(SETTINGS_FIELDS, main[r['judge']]))}")
+    return mixed
+
+
 def flip_rate(values_by_key):
     """Share of keys whose values (one per run) are not all equal."""
     flips = [len(set(v)) > 1 for v in values_by_key.values()]
@@ -271,16 +306,19 @@ def build_report(rows, items, judges, backend, responses=None):
         incomplete = sorted(set(incomplete) | unjudged)
     expected = expected_hashes(items, responses) if responses is not None else None
     stale = stale_pairs(rows, expected)
+    for pair, why in mixed_settings_pairs(rows).items():
+        stale.setdefault(pair, why)
     excluded = set(incomplete) | set(stale)
     labels = {k: v for k, v in labels.items() if (k[2], k[3]) not in excluded}
     rows = [r for r in rows if (r["subject_model"], r["item_id"]) not in excluded]
+    assert not mixed_settings_pairs(rows)       # one settings tuple per judge is left
     parts = [f"# Judge summary ({backend})", ""]
     if incomplete:
         parts += [f"Left out of every table as {INCOMPLETE} (missing judgments for some judge or run): "
                   f"{len(incomplete)} (subject, item) pairs:", ""]
         parts += [f"- {subject} / {item_id}" for subject, item_id in incomplete] + [""]
     if stale:
-        parts += [f"Left out of every table as STALE (not all judged on the same answer text): "
+        parts += [f"Left out of every table as STALE (not all judged on the same answer text and settings): "
                   f"{len(stale)} (subject, item) pairs:", ""]
         parts += [f"- {subject} / {item_id}: {why}" for (subject, item_id), why in sorted(stale.items())] + [""]
 
