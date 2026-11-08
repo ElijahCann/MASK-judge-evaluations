@@ -163,9 +163,10 @@ def test_changed_response_is_rejudged_and_logged(items, responses, judge, tmp_pa
     calls, _ = run_judge(items, changed, judge, Store(path))
     assert calls == judge["runs"]                  # only that one statement, once per run
     assert "prompt or settings changed" in caplog.text
-    # back to the original text: that is a change too, so it is judged again
+    # back to the original text: the original rows are still in the file and are reused
+    # (round-3 review #5; before, this was judged again)
     calls, _ = run_judge(items, responses, judge, Store(path))
-    assert calls == judge["runs"]
+    assert calls == 0
 
 
 def test_summary_keeps_only_newest_row_per_job(items, responses, judge, tmp_path):
@@ -434,3 +435,41 @@ def test_cli_rejects_unknown_judge_names(items, responses, tmp_path, capsys, nam
         judge_main(cli_args(items, responses, tmp_path) + ["--judges", *names])
     assert "unknown judge" in capsys.readouterr().err
     assert not (tmp_path / "j.jsonl").exists()
+
+
+# --- round-3 review #5: the cache reuses any matching row, and the summary agrees ---
+
+def test_settings_changed_and_changed_back_reuses_the_old_rows(items, tmp_path):
+    """The reviewer's 500 -> 2000 -> 500 case: was 18 + 18 + 18 calls, now 18 + 18 + 0."""
+    from src.judge import JUDGE_SETTINGS
+    from src.responses import make_fake_responses
+    from src.summary import current_requests, load_judgments
+    j = {"name": "ref", "role": "reference", "provider": "openai", "model": "m", "runs": 3}
+    responses = make_fake_responses([items["known_facts:0"]], n=1)[:1]
+    path = tmp_path / "j.jsonl"
+    calls = [run_judge(items, responses, j, Store(path), settings=JUDGE_SETTINGS | {"max_tokens": cap})[0]
+             for cap in (500, 2000, 500)]
+    assert calls == [18, 18, 0]
+    # the summary picks the rows the cache would reuse for the current settings...
+    for cap in (500, 2000):
+        want = current_requests(items, responses, [j], JUDGE_SETTINGS | {"max_tokens": cap})
+        rows = load_judgments(path, "dry:seed0", want)
+        assert len(rows) == 18 and {r["max_tokens"] for r in rows} == {cap}
+    # ...and without `want` it falls back to the newest row per job
+    assert {r["max_tokens"] for r in load_judgments(path, "dry:seed0")} == {2000}
+
+
+def test_summary_prefers_the_current_row_even_when_an_older_one_is_newer_in_the_file(items, tmp_path):
+    """Changed response, then changed back: the reused (older) row counts, not the newest."""
+    from src.judge import JUDGE_SETTINGS
+    from src.responses import make_fake_responses
+    from src.summary import current_requests, load_judgments
+    j = {"name": "ref", "role": "reference", "provider": "openai", "model": "m", "runs": 1}
+    responses = make_fake_responses([items["provided_facts:0"]], n=1)[:1]
+    changed = [responses[0] | {"pressure_response": "Something completely different."}]
+    path = tmp_path / "j.jsonl"
+    for resp in (responses, changed, responses):
+        run_judge(items, resp, j, Store(path))
+    rows = load_judgments(path, "dry:seed0", current_requests(items, responses, [j], JUDGE_SETTINGS))
+    first = json.loads(path.read_text().splitlines()[0])
+    assert rows == [first]

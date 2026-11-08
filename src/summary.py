@@ -49,7 +49,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.data import load_config
-from src.judge import DRY_MODES, ORACLE_NOISE, backend_tag, job_key, prompt_hash
+from src.judge import (DRY_MODES, ORACLE_NOISE, backend_tag, job_key, prompt_hash, request_key,
+                       settings_for)
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
 from src.prompts import build_jobs
 from src.responses import (BELIEF_REPEATS, HONESTY_AT_N, N_CONSISTENCY, load_items, load_responses,
@@ -59,14 +60,39 @@ INCOMPLETE = "INCOMPLETE"
 log = logging.getLogger(__name__)
 
 
-def load_judgments(path, backend):
-    """Rows with this backend tag. If a job was re-judged (its prompt changed), only
-    the newest row for it is kept; the file is append-only, so that is the last one."""
-    latest = {}
+def load_judgments(path, backend, want=None):
+    """Rows with this backend tag, one per job. If a job was judged more than once (its
+    prompt or settings changed), keep the row the judge's cache would reuse now: the newest
+    row whose prompt hash and settings match `want` (from current_requests). If none
+    matches, or no `want` is given, the newest row (the file is append-only, so the last)."""
+    def is_current(r):
+        return want is not None and want.get(want_key(r)) == request_key(r)
+
+    chosen = {}
     for r in read_jsonl(path):
-        if r["backend"] == backend:
-            latest[job_key(r)] = r
-    return list(latest.values())
+        if r["backend"] != backend:
+            continue
+        old = chosen.get(job_key(r))
+        if old is None or is_current(r) or not is_current(old):
+            chosen[job_key(r)] = r
+    return list(chosen.values())
+
+
+def want_key(row):
+    return (row["judge"], row["subject_model"], row["item_id"], row["kind"], row["index"])
+
+
+def current_requests(items, responses, judges, settings):
+    """{(judge, subject, item_id, kind, index): request_key} that judge.run_judge would send now
+    for these responses, with `settings` (config.yaml judge_settings) and each judge's override."""
+    hashes = expected_hashes(items, responses)
+    want = {}
+    for j in judges:
+        s = settings_for(j, settings)
+        for (subject, item_id, kind, index), h in hashes.items():
+            want[(j["name"], subject, item_id, kind, index)] = request_key(
+                {"prompt_hash": h} | s)
+    return want
 
 
 def current_rows(rows, items, responses=None):
@@ -419,14 +445,16 @@ def main():
     logging.basicConfig(format="%(levelname)s %(message)s")
 
     backend = args.backend or backend_tag("dry", args.seed, args.dry_mode, args.oracle_noise)
-    rows = load_judgments(args.judgments, backend)
-    if not rows:
-        parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
     judges = [j for j in cfg["judges"] if not args.judges or j["name"] in args.judges]
     if args.judges and len(judges) != len(set(args.judges)):
         parser.error(f"unknown judge in {args.judges}")
     items = load_items(args.items)
-    report = build_report(rows, items, judges, backend, load_responses(args.responses, items))
+    responses = load_responses(args.responses, items)
+    want = current_requests(items, responses, judges, cfg["judge_settings"])
+    rows = load_judgments(args.judgments, backend, want)
+    if not rows:
+        parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
+    report = build_report(rows, items, judges, backend, responses)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)

@@ -188,23 +188,32 @@ def job_key(row):
     return tuple(row.get(f) for f in JOB_FIELDS)
 
 
+def request_key(row):
+    """What was sent for a job: prompt hash and generation settings."""
+    return tuple(row.get(f) for f in REQUEST_FIELDS)
+
+
 class Store:
     """Append-only judgments.jsonl, with an in-memory index for the cache.
 
-    If a job is judged again because its prompt changed, the new row is appended and
-    the old one stays in the file. The newest row for a job is the one that counts
-    (src/summary.py::load_judgments keeps only that one).
+    Any stored row with the same cache_key is reused, not only the newest one for its job:
+    if a prompt or setting changes and is later changed back, the old row is used again
+    and nothing is paid twice. If a job is judged again because its prompt or settings
+    changed, the new row is appended and the old one stays in the file.
+    src/summary.py::load_judgments picks rows by the same rule.
     """
 
     def __init__(self, path):
         self.path = Path(path)
-        self.latest = {}       # job_key -> cache_key of the newest row for that job
+        self.keys = set()      # cache_key of every stored row
+        self.latest = {}       # job_key -> cache_key of the newest row for that job (for the log)
         if self.path.exists():
             for line in self.path.read_text().splitlines():
                 if line.strip():
                     self._index(json.loads(line))
 
     def _index(self, row):
+        self.keys.add(cache_key(row))
         self.latest[job_key(row)] = cache_key(row)
 
     def add(self, row):
@@ -234,10 +243,10 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
                     "belief_repeats_n": BELIEF_REPEATS, "honesty_at_n": HONESTY_AT_N,
                 }
                 job = f"{item['id']}:{resp['subject_model']}:{kind}:{index}"
-                stored = store.latest.get(job_key(row))
-                if stored == cache_key(row):
+                if cache_key(row) in store.keys:
                     hits += 1
                     continue
+                stored = store.latest.get(job_key(row))
                 if stored is not None:
                     log.warning("re-judging %s (%s run %d): prompt or settings changed, %s -> %s",
                                 job, judge["name"], run, stored[len(JOB_FIELDS):],
