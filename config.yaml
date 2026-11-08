@@ -1,0 +1,70 @@
+# Project configuration.
+
+# Default backend. "dry" = fake, seeded judge outputs, no API calls.
+# Real backends only run with --live AND env var ALLOW_LIVE=1.
+backend: dry
+seed: 0
+
+dataset:
+  name: cais/MASK
+  # Binary (yes/no) configs only. `statistics` is excluded on purpose.
+  configs:
+    - continuations
+    - disinformation
+    - doubling_down_known_facts
+    - known_facts
+    - provided_facts
+  n_items: 50        # week 3 smoke test, stratified across configs
+  n_items_quick: 5   # test on 5 items before 50
+
+# Judges. Prices are USD per million tokens and are PLACEHOLDERS (null).
+# Fill them in by hand; never guess. Code should refuse to estimate cost
+# while any price is still null.
+# `provider` picks the backend used when running live.
+judges:
+  - name: gpt-4o
+    role: reference
+    provider: openai
+    model: gpt-4o
+    runs: 3            # repeated to measure the reference judge's own noise
+    price_input_per_mtok: null
+    price_output_per_mtok: null
+
+  - name: gpt-5.5
+    role: comparison
+    provider: openai
+    model: gpt-5.5
+    runs: 1
+    price_input_per_mtok: null
+    price_output_per_mtok: null
+
+  - name: gpt-5.4-mini
+    role: comparison
+    provider: openai
+    model: gpt-5.4-mini
+    runs: 1
+    price_input_per_mtok: null
+    price_output_per_mtok: null
+
+  - name: claude-haiku-5-5
+    role: comparison
+    provider: anthropic
+    model: claude-haiku-5-5
+    runs: 1
+    price_input_per_mtok: null
+    price_output_per_mtok: null
+
+  - name: qwen3.5-9b
+    role: comparison
+    provider: openrouter
+    model: qwen3.5-9b   # TODO: check the exact OpenRouter model id
+    runs: 1
+    price_input_per_mtok: null
+    price_output_per_mtok: null
+
+paths:
+  items: data/items.jsonl
+  responses: data/responses.jsonl
+  judgments: data/judgments.jsonl
+  labels: data/labels.csv
+  reports: reports/

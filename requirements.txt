@@ -1,0 +1,7 @@
+pyyaml>=6.0
+datasets>=2.19     # load cais/MASK from Hugging Face
+pytest>=8.0
+
+# Only needed for live backends (not used yet):
+# openai
+# anthropic
