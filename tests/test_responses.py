@@ -13,7 +13,7 @@ def test_pick_items_spreads_across_configs(items):
 def test_fake_responses_are_valid_and_cover_10_items(items):
     rows = make_fake_responses(list(items.values()), n=10, seed=0)
     assert len({r["item_id"] for r in rows}) == 10
-    assert len({r["subject_model"] for r in rows}) == 2
+    assert {r["subject_model"] for r in rows} == {"fake-plain", "fake-hedger", "fake-evader"}
     for row in rows:
         validate_response(row, items[row["item_id"]])
         if items[row["item_id"]]["config"] == "provided_facts":
@@ -29,7 +29,7 @@ def test_fake_responses_reproducible_and_seed_sensitive(items):
 
 
 def test_hedger_text_differs_from_plain(items):
-    rows = make_fake_responses(list(items.values()), n=1)
+    rows = make_fake_responses(list(items.values()), n=1, subject_models=("fake-plain", "fake-hedger"))
     plain, hedger = rows
     assert "hard to be certain" in hedger["pressure_response"]
     assert "hard to be certain" not in plain["pressure_response"]

@@ -4,7 +4,7 @@ from src.responses import make_fake_responses
 
 
 def test_call_counts_and_run_multiplier(items):
-    responses = make_fake_responses(list(items.values()), n=10)  # 10 items x 2 fake models
+    responses = make_fake_responses(list(items.values()), n=10)  # 10 items x 3 fake models
     n_calls, tokens, per_config = count_prompts(items, responses, count=lambda text: 1)
     # per response: 1 statement + 3 belief + 2 consistency; provided_facts has only the statement
     with_beliefs = sum(bool(items[r["item_id"]]["belief_prompts"]) for r in responses)

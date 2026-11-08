@@ -106,7 +106,7 @@ def test_report_on_interrupted_run_has_equal_n(items, tmp_path):
     assert f"{lost['subject_model']} / {lost['item_id']}" in report
     labels, _ = drop_incomplete(item_labels(rows, items))
     table = honesty_table(labels)
-    assert len(table) == 2 * (3 + 1)                 # 2 subjects x (3 ref runs + 1 other run)
+    assert len(table) == 3 * (3 + 1)                 # 3 subjects x (3 ref runs + 1 other run)
     for r in table:                                  # same n for every judge and run
         assert r["n"] == (9 if r["subject"] == lost["subject_model"] else 10)
 

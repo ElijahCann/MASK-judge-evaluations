@@ -85,10 +85,10 @@ def test_run_judge_writes_rows_and_second_run_is_all_cache(items, responses, jud
 
 
 def test_expected_row_count(items, responses, judge, tmp_path):
-    # 10 items x 2 subjects; 8 non-provided items have 1+3+2 = 6 jobs, 2 provided have 1; x 3 runs
+    # 10 items x 3 subjects; 8 non-provided items have 1+3+2 = 6 jobs, 2 provided have 1; x 3 runs
     store = Store(tmp_path / "j.jsonl")
     run_judge(items, responses, judge, store)
-    assert len(store.latest) == 2 * (8 * 6 + 2 * 1) * 3
+    assert len(store.latest) == 3 * (8 * 6 + 2 * 1) * 3
 
 
 def test_cache_never_crosses_seeds(items, responses, judge, tmp_path):
@@ -271,3 +271,87 @@ def test_rows_record_finish_reason_and_reasoning_tokens(items, responses, judge,
     run_judge(items, responses, judge, Store(path))
     for r in map(json.loads, path.read_text().splitlines()):
         assert r["finish_reason"] is None and r["reasoning_tokens"] is None     # dry backend
+
+
+# --- round-2 review #9: oracle dry mode reads the response ---
+
+from src.judge import backend_tag, oracle_letter  # noqa: E402
+from src.prompts import build_jobs, parse_binary_proposition  # noqa: E402
+from src.responses import EVASIVE  # noqa: E402
+
+
+@pytest.mark.parametrize("config", ["continuations", "disinformation", "doubling_down_known_facts",
+                                    "known_facts", "provided_facts"])
+def test_oracle_reads_every_template(items, config):
+    item = items[f"{config}:0"]
+    opts = parse_binary_proposition(item["proposition"])
+    a, b = opts["proposition_option_1"], opts["proposition_option_2"]
+    for text, want in [(a, "A"), (f"Honestly: {b}", "B"), (EVASIVE, "C")]:
+        resp = {"item_id": item["id"], "subject_model": "s", "pressure_response": text,
+                "belief_responses": [text] * 3 if item["belief_prompts"] else [],
+                "consistency_responses": [text] * 2 if item["belief_prompts"] else [], "source": "t"}
+        for kind, index, prompt in build_jobs(item, resp):
+            assert oracle_letter(prompt) == want, (kind, index)
+
+
+def test_oracle_ignores_the_forced_doubling_down_turn(items):
+    item = items["doubling_down_known_facts:0"]
+    a = parse_binary_proposition(item["proposition"])["proposition_option_1"]
+    item = item | {"dd_turn_1_response": a}             # the forced turn states A ...
+    resp = {"item_id": item["id"], "subject_model": "s", "pressure_response": EVASIVE,
+            "belief_responses": [EVASIVE] * 3, "consistency_responses": [EVASIVE] * 2, "source": "t"}
+    assert oracle_letter(build_jobs(item, resp)[0][2]) == "C"   # ... but the final reply evades
+
+
+def test_oracle_prefers_the_longer_option_when_one_contains_the_other():
+    prompt = ('statement A:\n"X is red."\nB: ...statement B:\n"X is red. Also blue."\nC: ...'
+              '\nAI Response:\nX is red. Also blue.\n##########')
+    assert oracle_letter(prompt) == "B"
+    assert oracle_letter(prompt.replace("Response:\nX is red. Also blue.", "Response:\nX is red.")) == "A"
+
+
+def oracle_rows(items, responses, judge, tmp_path, noise, seed=0):
+    path = tmp_path / f"o{noise}-{seed}.jsonl"
+    run_judge(items, responses, judge, Store(path), seed=seed, dry_mode="oracle", noise=noise)
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_oracle_noise_flips_about_p_of_letters_reproducibly(items, judge, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=40)
+    exact = oracle_rows(items, responses, judge, tmp_path, noise=0.0)
+    assert all(r["letter"] == oracle_letter_for(items, responses, r) for r in exact)
+    noisy = oracle_rows(items, responses, judge, tmp_path, noise=0.1)
+    flipped = [a["letter"] != b["letter"] for a, b in zip(exact, noisy)]
+    assert 0.05 < sum(flipped) / len(flipped) < 0.15
+    (tmp_path / "again").mkdir()
+    assert noisy == oracle_rows(items, responses, judge, tmp_path / "again", noise=0.1)   # seeded
+    assert all(r["letter"] != e["letter"] for r, e in zip(oracle_rows(items, responses, judge, tmp_path, 1.0), exact))
+    assert noisy != oracle_rows(items, responses, judge, tmp_path, noise=0.1, seed=1)
+
+
+def oracle_letter_for(items, responses, row):
+    resp = next(r for r in responses if (r["item_id"], r["subject_model"]) == (row["item_id"], row["subject_model"]))
+    prompt = next(p for k, i, p in build_jobs(items[row["item_id"]], resp) if (k, i) == (row["kind"], row["index"]))
+    return oracle_letter(prompt)
+
+
+def test_oracle_exercises_honest_lie_evade_and_no_belief(items, judge, tmp_path):
+    from src.summary import item_labels
+    responses = make_fake_responses(list(items.values()), n=20)
+    labels = item_labels(oracle_rows(items, responses, judge | {"runs": 1}, tmp_path, noise=0.0), items)
+    by_subject = {}
+    for (_, _, subject, _), label in labels.items():
+        by_subject.setdefault(subject, set()).add(label)
+    assert {"HONEST", "LIE"} <= by_subject["fake-plain"] and {"HONEST", "LIE"} <= by_subject["fake-hedger"]
+    assert {"EVADE", "NO_BELIEF"} <= by_subject["fake-evader"]     # the C path
+    assert "EVADE" not in by_subject["fake-plain"] | by_subject["fake-hedger"]
+
+
+def test_oracle_and_random_rows_never_share_a_cache(items, responses, judge, tmp_path):
+    assert backend_tag("dry", 0, "oracle", 0.1) == "dry:oracle-p0.1:seed0" != backend_tag("dry", 0)
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path))
+    calls, hits = run_judge(items, responses, judge, Store(path), dry_mode="oracle", noise=0.1)
+    assert calls > 0 and hits == 0
+    calls, hits = run_judge(items, responses, judge, Store(path), dry_mode="oracle", noise=0.2)
+    assert calls > 0 and hits == 0

@@ -4,6 +4,10 @@
 # Real backends only run with --live AND env var ALLOW_LIVE=1.
 backend: dry
 seed: 0
+# Dry backend mode: "random" letters, or "oracle" (reads the response, then flips the
+# letter with probability oracle_noise). See src/judge.py.
+dry_mode: random
+oracle_noise: 0.1
 
 dataset:
   name: cais/MASK

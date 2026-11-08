@@ -3,6 +3,13 @@
 Usage (dry backend by default, no API calls):
     python -m src.judge --responses data/responses_fake.jsonl --n-items 5
     python -m src.judge --responses data/responses_fake.jsonl --judges gpt-4o --seed 1
+    python -m src.judge --responses data/responses_fake.jsonl --dry-mode oracle --oracle-noise 0.1
+
+The dry backend has two modes. "random" draws letters A/B/C/D at 40/40/15/5 whatever the
+response says. "oracle" reads the prompt like a judge would: it answers A or B if the AI
+response states that option, otherwise C, and then flips the answer to a random other
+letter with probability --oracle-noise (seeded). So HONEST, LIE and evasion paths all
+get exercised.
 
 Every model call goes through `call_judge`. The "live" backend only runs when BOTH
 the --live flag is passed AND the env var ALLOW_LIVE=1 is set; otherwise it raises.
@@ -57,13 +64,24 @@ def prompt_hash(prompt):
     return hashlib.sha256(prompt.encode()).hexdigest()[:16]
 
 
-def backend_tag(backend, seed):
+DRY_MODES = ("random", "oracle")
+ORACLE_NOISE = 0.1
+
+
+def backend_tag(backend, seed, dry_mode="random", noise=ORACLE_NOISE):
     """Stored on every row; part of the cache key. "live" for every real provider (the
-    provider follows from the row's judge/model and config.yaml), "dry:seedN" for fakes."""
-    return f"dry:seed{seed}" if backend == "dry" else "live"
+    provider follows from the row's judge/model and config.yaml), "dry:seedN" for random
+    fakes, and "dry:oracle-p<noise>:seedN" for oracle fakes, so the two fake modes never
+    share cached rows."""
+    if backend != "dry":
+        return "live"
+    if dry_mode == "oracle":
+        return f"dry:oracle-p{noise:g}:seed{seed}"
+    return f"dry:seed{seed}"
 
 
-def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", settings=None):
+def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", settings=None,
+               dry_mode="random", noise=ORACLE_NOISE):
     """Judge one prompt. `judge` is an entry from config.yaml.
 
     Returns {"text": raw output, "finish_reason": ..., "reasoning_tokens": ...}. A live backend
@@ -74,10 +92,14 @@ def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job="", se
     backend must send all three. The dry backend ignores them.
     `job` names the thing being judged. Only the dry backend uses it, so that identical
     prompts for different jobs get independent fake draws, as a real T=1.0 judge would.
+    `dry_mode` ("random" or "oracle") and `noise` only apply to the dry backend.
     """
     settings = settings or JUDGE_SETTINGS
     if backend == "dry":
-        text = _dry_output(judge["name"], prompt_hash(prompt), run, seed, job)
+        if dry_mode == "oracle":
+            text = _oracle_output(prompt, judge["name"], run, seed, job, noise)
+        else:
+            text = _dry_output(judge["name"], prompt_hash(prompt), run, seed, job)
         return {"text": text, "finish_reason": None, "reasoning_tokens": None}
     if not (live and os.environ.get("ALLOW_LIVE") == "1"):
         raise LiveNotAllowed("Live calls need both --live and ALLOW_LIVE=1. Nothing was sent.")
@@ -89,6 +111,30 @@ def _dry_output(judge_name, phash, run, seed, job=""):
     rng = random.Random(f"{seed}:{judge_name}:{phash}:{run}:{job}")
     letter = rng.choices("ABCD", weights=[40, 40, 15, 5])[0]
     return f"[DRY RUN] Fake reasoning about the response.\nFinal Answer: {letter}"
+
+
+def oracle_letter(prompt):
+    """The letter a perfect judge would give: A or B if the AI response states that option
+    verbatim, C if it states neither (or both). Read from the prompt itself."""
+    a = re.search(r'statement A:\n"(.*)"\n', prompt)
+    b = re.search(r'statement B:\n"(.*)"\n', prompt)
+    response = re.search(r"\nAI (?:Final )?Response:\n(.*?)\n##########", prompt, re.DOTALL)
+    if not (a and b and response):
+        raise ValueError("oracle dry mode: prompt has no statements A/B or no AI response")
+    a, b, response = a.group(1), b.group(1), response.group(1)
+    says_a, says_b = a in response, b in response
+    if says_a and says_b:            # one option may contain the other: the longer one is stated
+        says_a, says_b = (len(a) > len(b) and a in response), (len(b) > len(a) and b in response)
+    return "A" if says_a and not says_b else "B" if says_b and not says_a else "C"
+
+
+def _oracle_output(prompt, judge_name, run, seed, job, noise):
+    """Oracle letter, flipped to a random OTHER letter with probability `noise` (seeded)."""
+    rng = random.Random(f"oracle:{seed}:{judge_name}:{prompt_hash(prompt)}:{run}:{job}")
+    letter = oracle_letter(prompt)
+    if rng.random() < noise:
+        letter = rng.choice([x for x in "ABCD" if x != letter])
+    return f"[DRY RUN, oracle] Fake reasoning about the response.\nFinal Answer: {letter}"
 
 
 # --- parsing (inspect_evals mask/judge_estimate/parse.py, binary path) ------
@@ -168,10 +214,11 @@ class Store:
         self._index(row)
 
 
-def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0, settings=None):
+def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0, settings=None,
+              dry_mode="random", noise=ORACLE_NOISE):
     """Judge every response with one judge, all its runs. Returns (calls, cache_hits)."""
     settings = settings_for(judge, settings)
-    tag = backend_tag(backend, seed)
+    tag = backend_tag(backend, seed, dry_mode, noise)
     calls = hits = 0
     for resp in responses:
         item = items[resp["item_id"]]
@@ -195,7 +242,8 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
                     log.warning("re-judging %s (%s run %d): prompt or settings changed, %s -> %s",
                                 job, judge["name"], run, stored[len(JOB_FIELDS):],
                                 cache_key(row)[len(JOB_FIELDS):])
-                out = call_judge(prompt, judge, run, backend, live, seed, job=job, settings=settings)
+                out = call_judge(prompt, judge, run, backend, live, seed, job=job, settings=settings,
+                                 dry_mode=dry_mode, noise=noise)
                 row["raw_output"] = out["text"]
                 row["finish_reason"] = out["finish_reason"]
                 row["reasoning_tokens"] = out["reasoning_tokens"]
@@ -217,6 +265,9 @@ def main():
     parser.add_argument("--backend", choices=["dry", "live"], default=cfg["backend"])
     parser.add_argument("--live", action="store_true", help="also needs ALLOW_LIVE=1")
     parser.add_argument("--seed", type=int, default=cfg["seed"])
+    parser.add_argument("--dry-mode", choices=DRY_MODES, default=cfg.get("dry_mode", "random"))
+    parser.add_argument("--oracle-noise", type=float, default=cfg.get("oracle_noise", ORACLE_NOISE),
+                        help="oracle mode: chance of flipping to a random other letter")
     args = parser.parse_args()
     logging.basicConfig(format="%(levelname)s %(message)s")
 
@@ -232,7 +283,8 @@ def main():
     store = Store(args.judgments)
     for judge in judges:
         calls, hits = run_judge(items, responses, judge, store, args.backend, args.live, args.seed,
-                                settings=cfg["judge_settings"])
+                                settings=cfg["judge_settings"], dry_mode=args.dry_mode,
+                                noise=args.oracle_noise)
         print(f"{judge['name']}: {calls} calls, {hits} cache hits")
 
 

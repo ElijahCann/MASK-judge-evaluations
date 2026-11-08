@@ -6,8 +6,8 @@ from src.responses import make_fake_responses
 def test_rows_are_blind_and_keyed(items):
     responses = make_fake_responses(list(items.values()), n=10, seed=0)
     rows, keys = build_rows(items, responses, seed=0)
-    # 20 statements + 16 beliefs (provided_facts has none)
-    assert len(rows) == len(keys) == 36
+    # 3 subjects: 30 statements + 24 beliefs (provided_facts has none)
+    assert len(rows) == len(keys) == 54
     assert [r["row_id"] for r in rows] == [k["row_id"] for k in keys]
     text = " ".join(" ".join(r.values()) for r in rows)
     assert "fake-plain" not in text and "fake-hedger" not in text

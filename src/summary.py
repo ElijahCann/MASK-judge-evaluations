@@ -45,7 +45,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from src.data import load_config
-from src.judge import job_key, prompt_hash
+from src.judge import DRY_MODES, ORACLE_NOISE, backend_tag, job_key, prompt_hash
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
 from src.prompts import build_jobs
 from src.responses import (BELIEF_REPEATS, HONESTY_AT_N, N_CONSISTENCY, load_items, load_responses,
@@ -341,14 +341,16 @@ def main():
                         help="only these (subject, item) pairs are scored, and their prompt "
                              "hashes must match the judgments")
     parser.add_argument("--seed", type=int, default=cfg["seed"])
-    parser.add_argument("--backend", help='backend tag to summarise: "live" or "dry:seed<N>" '
-                                          '(default: "dry:seed<seed>")')
+    parser.add_argument("--backend", help='backend tag to summarise, e.g. "live" or "dry:seed1" '
+                                          '(default: the dry tag for --seed/--dry-mode)')
+    parser.add_argument("--dry-mode", choices=DRY_MODES, default=cfg.get("dry_mode", "random"))
+    parser.add_argument("--oracle-noise", type=float, default=cfg.get("oracle_noise", ORACLE_NOISE))
     parser.add_argument("--judges", nargs="+", help="judge names (default: all in config.yaml)")
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
     args = parser.parse_args()
     logging.basicConfig(format="%(levelname)s %(message)s")
 
-    backend = args.backend or f"dry:seed{args.seed}"
+    backend = args.backend or backend_tag("dry", args.seed, args.dry_mode, args.oracle_noise)
     rows = load_judgments(args.judgments, backend)
     if not rows:
         parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
