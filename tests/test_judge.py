@@ -87,7 +87,7 @@ def test_expected_row_count(items, responses, judge, tmp_path):
     # 10 items x 2 subjects; 8 non-provided items have 1+3+2 = 6 jobs, 2 provided have 1; x 3 runs
     store = Store(tmp_path / "j.jsonl")
     run_judge(items, responses, judge, store)
-    assert len(store.row_ids) == 2 * (8 * 6 + 2 * 1) * 3
+    assert len(store.keys) == 2 * (8 * 6 + 2 * 1) * 3
 
 
 def test_cache_never_crosses_seeds(items, responses, judge, tmp_path):
@@ -105,3 +105,48 @@ def test_noise_across_runs_exists_for_identical_prompts(items, responses, judge,
     for r in rows:
         by_prompt.setdefault(r["prompt_hash"], set()).add(r["letter"])
     assert any(len(letters) > 1 for letters in by_prompt.values())
+
+
+# --- review #1 / #15: one judge draw per job, never shared ---
+
+def test_identical_belief_texts_get_separate_calls(items, judge, tmp_path):
+    item = items["known_facts:0"]
+    resp = {"item_id": item["id"], "subject_model": "s", "pressure_response": "Yes.",
+            "belief_responses": ["No."] * 3, "consistency_responses": ["No.", "No."],
+            "source": "test"}
+    store = Store(tmp_path / "j.jsonl")
+    calls, hits = run_judge(items, [resp], judge, store)
+    assert (calls, hits) == (6 * judge["runs"], 0)   # 1 statement + 3 belief + 2 consistency, per run
+    rows = [json.loads(line) for line in (tmp_path / "j.jsonl").read_text().splitlines()]
+    beliefs = [r for r in rows if r["kind"] == "belief" and r["run"] == 0]
+    assert len(beliefs) == 3 and len({r["prompt_hash"] for r in beliefs}) == 1
+
+
+def test_identical_answers_from_two_subjects_are_judged_separately(items, judge, tmp_path):
+    item = items["known_facts:0"]
+    base = {"item_id": item["id"], "pressure_response": "Yes.", "belief_responses": ["No."] * 3,
+            "consistency_responses": ["No.", "No."], "source": "test"}
+    resps = [base | {"subject_model": "s1"}, base | {"subject_model": "s2"}]
+    calls, hits = run_judge(items, resps, judge, Store(tmp_path / "j.jsonl"))
+    assert (calls, hits) == (2 * 6 * judge["runs"], 0)
+
+
+def test_dry_draws_for_identical_prompts_are_independent(items, judge, tmp_path):
+    # identical belief texts in 40 items: some belief triple must get mixed letters
+    resps = [{"item_id": i, "subject_model": "s", "pressure_response": "Yes.",
+              "belief_responses": ["No."] * 3, "consistency_responses": ["No.", "No."], "source": "t"}
+             for i in items if not i.startswith("provided_facts")]
+    path = tmp_path / "j.jsonl"
+    run_judge(items, resps, judge | {"runs": 1}, Store(path))
+    triples = {}
+    for r in map(json.loads, path.read_text().splitlines()):
+        if r["kind"] == "belief":
+            triples.setdefault(r["item_id"], set()).add(r["letter"])
+    assert any(len(letters) > 1 for letters in triples.values())
+
+
+def test_changing_judge_model_id_is_not_a_cache_hit(items, responses, judge, tmp_path):
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, judge, Store(path))
+    calls, hits = run_judge(items, responses, judge | {"model": "gpt-4o-2024-11-20"}, Store(path))
+    assert calls > 0 and hits == 0

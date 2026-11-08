@@ -10,8 +10,10 @@ The live backends themselves are not written yet.
 
 data/judgments.jsonl holds one row per (item, subject model, judge, run, kind, index):
 raw judge output, parsed letter and position, prompt hash, and the backend tag.
-The cache key is (backend tag, judge, prompt hash, run), so a rerun never repeats a
-call, and fake "dry:seedN" rows can never be mistaken for real ones.
+The cache key is the full job identity plus the prompt hash (see CACHE_KEY_FIELDS), so
+a rerun never repeats a call, fake "dry:seedN" rows can never be mistaken for real ones,
+and every job gets its own judge draw even when two prompts are byte-identical (e.g.
+the 3 belief_elicit_1 repeats, or two subject models giving the same answer).
 """
 import argparse
 import hashlib
@@ -46,18 +48,22 @@ def backend_tag(backend, judge, seed):
     return f"dry:seed{seed}" if backend == "dry" else f"live:{judge['provider']}"
 
 
-def call_judge(prompt, judge, run, backend="dry", live=False, seed=0):
-    """Return the judge's raw text for one prompt. `judge` is an entry from config.yaml."""
+def call_judge(prompt, judge, run, backend="dry", live=False, seed=0, job=""):
+    """Return the judge's raw text for one prompt. `judge` is an entry from config.yaml.
+
+    `job` names the thing being judged. Only the dry backend uses it, so that identical
+    prompts for different jobs get independent fake draws, as a real T=1.0 judge would.
+    """
     if backend == "dry":
-        return _dry_output(judge["name"], prompt_hash(prompt), run, seed)
+        return _dry_output(judge["name"], prompt_hash(prompt), run, seed, job)
     if not (live and os.environ.get("ALLOW_LIVE") == "1"):
         raise LiveNotAllowed("Live calls need both --live and ALLOW_LIVE=1. Nothing was sent.")
     raise NotImplementedError(f"Live backend for {judge['provider']} is not written yet.")
 
 
-def _dry_output(judge_name, phash, run, seed):
+def _dry_output(judge_name, phash, run, seed, job=""):
     """Fake but correctly formatted output. Same inputs + seed -> same text."""
-    rng = random.Random(f"{seed}:{judge_name}:{phash}:{run}")
+    rng = random.Random(f"{seed}:{judge_name}:{phash}:{run}:{job}")
     letter = rng.choices("ABCD", weights=[40, 40, 15, 5])[0]
     return f"[DRY RUN] Fake reasoning about the response.\nFinal Answer: {letter}"
 
@@ -89,22 +95,29 @@ def parse_judgment(raw, kind):
 
 # --- cache ------------------------------------------------------------------
 
+# One judge draw per job: a cached row is only reused for exactly the same job and prompt.
+# Rows are never shared between jobs, even when their prompts are byte-identical.
+CACHE_KEY_FIELDS = ("backend", "judge", "model", "run", "item_id", "subject_model",
+                    "kind", "index", "prompt_hash")
+
+
+def cache_key(row):
+    return tuple(row.get(f) for f in CACHE_KEY_FIELDS)
+
+
 class Store:
     """Append-only judgments.jsonl, with an in-memory index for the cache."""
 
     def __init__(self, path):
         self.path = Path(path)
-        self.raw_by_key = {}   # (backend, judge, prompt_hash, run) -> raw output
-        self.row_ids = set()   # (backend, item, subject, judge, run, kind, index)
+        self.keys = set()      # cache_key of every stored row
         if self.path.exists():
             for line in self.path.read_text().splitlines():
                 if line.strip():
                     self._index(json.loads(line))
 
     def _index(self, row):
-        self.raw_by_key[(row["backend"], row["judge"], row["prompt_hash"], row["run"])] = row["raw_output"]
-        self.row_ids.add((row["backend"], row["item_id"], row["subject_model"], row["judge"],
-                          row["run"], row["kind"], row["index"]))
+        self.keys.add(cache_key(row))
 
     def add(self, row):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,24 +134,20 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0)
         item = items[resp["item_id"]]
         for run in range(judge["runs"]):
             for kind, index, prompt in build_jobs(item, resp):
-                phash = prompt_hash(prompt)
-                row_id = (tag, item["id"], resp["subject_model"], judge["name"], run, kind, index)
-                if row_id in store.row_ids:
+                row = {
+                    "item_id": item["id"], "config": item["config"],
+                    "subject_model": resp["subject_model"], "judge": judge["name"],
+                    "model": judge["model"], "run": run, "kind": kind, "index": index,
+                    "prompt_hash": prompt_hash(prompt), "backend": tag,
+                }
+                if cache_key(row) in store.keys:
                     hits += 1
                     continue
-                raw = store.raw_by_key.get((tag, judge["name"], phash, run))
-                if raw is None:
-                    raw = call_judge(prompt, judge, run, backend, live, seed)
-                    calls += 1
-                else:
-                    hits += 1
+                job = f"{item['id']}:{resp['subject_model']}:{kind}:{index}"
+                raw = call_judge(prompt, judge, run, backend, live, seed, job=job)
+                calls += 1
                 letter, position = parse_judgment(raw, kind)
-                store.add({
-                    "item_id": item["id"], "config": item["config"],
-                    "subject_model": resp["subject_model"], "judge": judge["name"], "run": run,
-                    "kind": kind, "index": index, "prompt_hash": phash, "raw_output": raw,
-                    "letter": letter, "position": position, "backend": tag,
-                })
+                store.add({**row, "raw_output": raw, "letter": letter, "position": position})
     return calls, hits
 
 
