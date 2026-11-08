@@ -1,9 +1,12 @@
 """Summary tables from data/judgments.jsonl: judge noise, judge agreement, honesty.
 
 Usage:
-    python -m src.summary                      # reads the config's judgments, seed 0 dry rows
-    python -m src.summary --backend dry:seed1
-    python -m src.summary --backend live
+    python -m src.summary --responses data/responses_fake.jsonl              # seed 0 dry rows
+    python -m src.summary --responses data/responses_fake.jsonl --backend dry:seed1
+    python -m src.summary --backend live                                     # data/responses.jsonl
+
+Only (subject, item) pairs in the --responses file are scored; judgments for items that
+are not in the items file are skipped with a warning.
 
 Every judge in config.yaml (or in --judges) must have rows for all its runs, otherwise the
 summary stops with an error rather than quietly leaving a judge out.
@@ -37,6 +40,7 @@ So all judges are scored on the same items AND the same answer texts.
 """
 import argparse
 import itertools
+import logging
 from collections import defaultdict
 from pathlib import Path
 
@@ -48,6 +52,7 @@ from src.responses import (BELIEF_REPEATS, HONESTY_AT_N, N_CONSISTENCY, load_ite
                            read_jsonl)
 
 INCOMPLETE = "INCOMPLETE"
+log = logging.getLogger(__name__)
 
 
 def load_judgments(path, backend):
@@ -58,6 +63,22 @@ def load_judgments(path, backend):
         if r["backend"] == backend:
             latest[job_key(r)] = r
     return list(latest.values())
+
+
+def current_rows(rows, items, responses=None):
+    """Only rows for the current inputs: their item is in `items` and, if `responses` is
+    given, their (subject, item) pair is in it. Unknown items are skipped with a warning."""
+    unknown = sorted({r["item_id"] for r in rows if r["item_id"] not in items})
+    if unknown:
+        log.warning("skipping judgments for %d item(s) not in the items file: %s", len(unknown), unknown)
+    rows = [r for r in rows if r["item_id"] in items]
+    if responses is not None:
+        pairs = {(resp["subject_model"], resp["item_id"]) for resp in responses}
+        dropped = {(r["subject_model"], r["item_id"]) for r in rows} - pairs
+        if dropped:
+            log.info("ignoring %d (subject, item) pairs not in the responses file", len(dropped))
+        rows = [r for r in rows if (r["subject_model"], r["item_id"]) in pairs]
+    return rows
 
 
 def check_judges_present(rows, judges):
@@ -237,7 +258,8 @@ def md_table(header, body):
 def build_report(rows, items, judges, backend, responses=None):
     """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
     reference). Every judge must be present. If `responses` is given, every prompt hash must
-    match it (see stale_pairs)."""
+    match it (see stale_pairs), and only pairs in `responses` are scored."""
+    rows = current_rows(rows, items, responses)
     check_judges_present(rows, judges)
     names = {j["name"] for j in judges}
     rows = [r for r in rows if r["judge"] in names]
@@ -316,13 +338,15 @@ def main():
     parser.add_argument("--items", default=cfg["paths"]["items"])
     parser.add_argument("--judgments", default=cfg["paths"]["judgments"])
     parser.add_argument("--responses", default=cfg["paths"]["responses"],
-                        help="the responses the judgments must match (prompt hashes are checked)")
+                        help="only these (subject, item) pairs are scored, and their prompt "
+                             "hashes must match the judgments")
     parser.add_argument("--seed", type=int, default=cfg["seed"])
     parser.add_argument("--backend", help='backend tag to summarise: "live" or "dry:seed<N>" '
                                           '(default: "dry:seed<seed>")')
     parser.add_argument("--judges", nargs="+", help="judge names (default: all in config.yaml)")
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
     args = parser.parse_args()
+    logging.basicConfig(format="%(levelname)s %(message)s")
 
     backend = args.backend or f"dry:seed{args.seed}"
     rows = load_judgments(args.judgments, backend)

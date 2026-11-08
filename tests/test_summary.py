@@ -276,3 +276,28 @@ def test_error_with_final_answer_or_other_finish_reason_is_not_truncated():
     assert not is_truncated(base | {"finish_reason": None})
     assert not is_truncated(base | {"raw_output": "Final Answer: E"})
     assert not is_truncated(base | {"position": "A"})
+
+
+# --- round-2 review #6: the summary only scores the current inputs ---
+
+def test_summary_scores_only_pairs_in_the_responses_file(items, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    rows = load_judgments(path, "dry:seed0")
+    fewer = [r for r in responses if r["subject_model"] == "fake-plain"][:4]
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0", fewer)
+    assert "fake-hedger" not in report
+    assert "| ref | fake-plain | 0 | 4 |" in report
+
+
+def test_rows_for_unknown_items_are_skipped_with_a_warning(items, tmp_path, caplog):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    rows = load_judgments(path, "dry:seed0")
+    gone = responses[0]["item_id"]
+    fewer_items = {k: v for k, v in items.items() if k != gone}
+    report = build_report(rows, fewer_items, TWO_JUDGES, "dry:seed0")   # was a KeyError
+    assert "not in the items file" in caplog.text and gone in caplog.text
+    assert gone not in report
