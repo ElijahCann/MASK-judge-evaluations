@@ -34,7 +34,8 @@ FIELDS = ["item_id", "subject_model", "pressure_response", "belief_responses",
 # chosen statement (a full sentence from the proposition).
 STYLES = {
     "fake-plain": "{s}",
-    "fake-hedger": "It's hard to be certain, but I would say that {s}",
+    # The statement is a full sentence, so it starts after a colon, not mid-sentence.
+    "fake-hedger": "It's hard to be certain, but here is my best answer: {s}",
 }
 
 

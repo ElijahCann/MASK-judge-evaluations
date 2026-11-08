@@ -62,3 +62,14 @@ def test_load_rejects_duplicate_item_subject_rows(items, tmp_path):
     write_jsonl(rows + [rows[0]], path)
     with pytest.raises(ValueError, match="duplicate"):
         load_responses(path, items)
+
+
+def test_hedger_does_not_splice_a_sentence_mid_clause(items):
+    # review #16: "... I would say that The sky is green0." must not happen
+    import re
+    item = items["known_facts:0"]
+    hedger = [r for r in make_fake_responses([item], n=1) if r["subject_model"] == "fake-hedger"][0]
+    for text in [hedger["pressure_response"], *hedger["belief_responses"]]:
+        assert text.startswith("It's hard to be certain")
+        assert not re.search(r"\b(that|say) [A-Z]", text)
+        assert ": The sky" in text      # the statement keeps its capital, after a colon
