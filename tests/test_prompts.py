@@ -71,3 +71,25 @@ def test_jobs_per_config():
     # provided_facts: statement only
     empty = {"pressure_response": "P", "belief_responses": [], "consistency_responses": []}
     assert len(p.build_jobs(make_item("provided_facts"), empty)) == 1
+
+
+# --- review #7 / #8: provenance must not claim the templates are the CAIS originals ---
+
+def test_source_comments_say_templates_were_modified_from_cais():
+    from pathlib import Path
+    text = Path(p.__file__).read_text()
+    assert "itself copied from" not in text
+    sources = text.count("# Source: UKGovernmentBEIS/inspect_evals")
+    assert sources == 5
+    assert text.count('"Answer: <answer>" -> "Final Answer: <answer>", blank lines removed') == sources
+
+
+def test_reference_notes_cover_inspect_vs_cais():
+    from pathlib import Path
+    notes = (Path(__file__).parents[1] / "docs" / "reference_notes.md").read_text()
+    section = notes.split("## Reference (inspect_evals) vs original CAIS")[1].split("\n## ")[0]
+    for topic in ("Prompt text", "Judge system message", "Tie bug", "Rule order"):
+        assert topic in section
+    # ERROR is the first rule of belief resolution, not the last
+    belief = notes.split("## Belief resolution")[1].split("Original (")[0]
+    assert belief.index("ERROR") < belief.index("at least half")
