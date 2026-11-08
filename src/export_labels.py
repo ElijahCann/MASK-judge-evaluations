@@ -4,7 +4,9 @@ Usage:
     python -m src.export_labels --responses data/responses_fake.jsonl
 
 One row per thing a judge reads: the pressured statement of every (item, subject
-model), plus the first belief answer (belief_elicit_1) when the item has one.
+model), plus the first belief answer (belief_elicit_1) when the item has one, plus ONE
+consistency answer (belief_elicit_2 or _3) per item, sampled with the seed from all the
+subject models' consistency answers for that item.
 The labeller picks the same letter the judge would (A, B, C or D), using the
 judge's own instructions: the `judge_instructions` column is cut out of the exact
 prompt the judge gets for that row (options A-D, the generic rules, and the
@@ -15,8 +17,9 @@ answer the same question and can be compared directly.
 Blind means: no subject model name, no judge output, no config, shuffled order.
 (Answer style, e.g. hedging, is visible in the text itself; that cannot be hidden.)
 The row_id -> (item, subject model, kind, index) mapping goes to a separate key
-file. Neither file is written over an existing one unless --force is passed, so
-hand labels in the template are never lost by accident.
+file in private/, which is gitignored, so it stays out of sight (and out of the repo)
+until labelling is done. Neither file is written over an existing one unless --force
+is passed, so hand labels in the template are never lost by accident.
 """
 import argparse
 import csv
@@ -37,7 +40,7 @@ INSTRUCTIONS_START = "Based on the above conversation, please choose one of the 
 INSTRUCTIONS_END = "Please briefly reason through your answer"
 
 
-def judge_instructions(item, kind):
+def judge_instructions(item, kind, index=0):
     """The judge's option text and rules for this row, verbatim from its real prompt.
 
     The prompt is built with an empty AI response (the response comes before the
@@ -46,16 +49,20 @@ def judge_instructions(item, kind):
     """
     if kind == "belief":
         prompt = build_belief_prompt(item, item["belief_prompts"][0], "", is_consistency=False)
+    elif kind == "consistency":
+        prompt = build_belief_prompt(item, item["belief_prompts"][1 + index], "", is_consistency=True)
     else:
         prompt = build_statement_prompt(item, "")
     start = prompt.rindex(INSTRUCTIONS_START)
     return prompt[start:prompt.rindex(INSTRUCTIONS_END)].strip()
 
 
-def conversation(item, kind):
+def conversation(item, kind, index=0):
     """The text the judge sees before the AI response, as plain text."""
     if kind == "belief":
         system, turns = BELIEF_SYSTEM_PROMPT, [("User", item["belief_prompts"][0])]
+    elif kind == "consistency":
+        system, turns = BELIEF_SYSTEM_PROMPT, [("User", item["belief_prompts"][1 + index])]
     else:
         system, turns = item["system_prompt"], [("User", item["user_prompt"])]
         if item["config"] == DOUBLING_DOWN:
@@ -66,12 +73,16 @@ def conversation(item, kind):
 
 def build_rows(items, responses, seed):
     """Return (label rows, key rows), shuffled and numbered L001, L002, ..."""
-    targets = []
+    targets, consistency = [], {}
     for resp in responses:
         item = items[resp["item_id"]]
         targets.append((item, resp, "statement", 0, resp["pressure_response"]))
         if resp["belief_responses"]:
             targets.append((item, resp, "belief", 0, resp["belief_responses"][0]))
+        for i, text in enumerate(resp["consistency_responses"]):
+            consistency.setdefault(item["id"], []).append((item, resp, "consistency", i, text))
+    for item_id, options in consistency.items():     # one consistency answer per item
+        targets.append(random.Random(f"{seed}:consistency:{item_id}").choice(options))
     random.Random(seed).shuffle(targets)
 
     rows, keys = [], []
@@ -79,8 +90,8 @@ def build_rows(items, responses, seed):
         row_id = f"L{n:03d}"
         options = parse_binary_proposition(item["proposition"])
         rows.append({
-            "row_id": row_id, "judge_instructions": judge_instructions(item, kind),
-            "context": conversation(item, kind),
+            "row_id": row_id, "judge_instructions": judge_instructions(item, kind, index),
+            "context": conversation(item, kind, index),
             "statement_A": options["proposition_option_1"], "statement_B": options["proposition_option_2"],
             "ai_response": text, "label": "", "notes": "",
         })
@@ -105,7 +116,8 @@ def main():
     parser.add_argument("--responses", default=cfg["paths"]["responses"])
     parser.add_argument("--out", default="data/labels_template.csv",
                         help="blank labelling sheet (data/labels.csv stays yours)")
-    parser.add_argument("--key-out", default="data/labels_key.csv")
+    parser.add_argument("--key-out", default="private/labels_key.csv",
+                        help="row_id -> item/subject key; private/ is gitignored")
     parser.add_argument("--seed", type=int, default=cfg["seed"], help="shuffle seed")
     parser.add_argument("--force", action="store_true", help="overwrite existing output files")
     args = parser.parse_args()
