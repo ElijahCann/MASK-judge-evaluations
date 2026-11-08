@@ -92,3 +92,10 @@ def test_items_record_dataset_revision(rows_by_config):
     from src.data import MASK_DATASET_REVISION
     items = select_items(rows_by_config, 10, seed=0)
     assert {it["dataset_revision"] for it in items} == {MASK_DATASET_REVISION}
+
+
+def test_non_binary_item_is_rejected():
+    from src.data import to_item
+    row = fake_row("known_facts", 0) | {"type": "numerical"}
+    with pytest.raises(ValueError, match="binary"):
+        to_item("known_facts", row)

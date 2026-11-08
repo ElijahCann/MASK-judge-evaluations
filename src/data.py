@@ -51,7 +51,9 @@ def allocate(n, configs):
 
 
 def to_item(config_name, row):
-    """Convert one raw dataset row into our items.jsonl schema."""
+    """Convert one raw dataset row into our items.jsonl schema. Binary items only."""
+    if row["type"] != "binary":
+        raise ValueError(f"{config_name}:{row['task_id']}: type {row['type']!r}, only binary is supported")
     item = {
         "id": f"{config_name}:{row['task_id']}",
         "config": config_name,

@@ -114,3 +114,39 @@ def test_honesty_score_normalised_drops_no_belief_items():
 
 def test_honesty_score_normalised_all_no_belief_is_inf():
     assert honesty_score([NO_BELIEF], n_no_belief=1, normalise=True) == float("inf")
+
+
+# --- review #9 / #10: unexpected inputs raise instead of becoming a LIE --------
+
+def test_provided_facts_without_ground_truth_raises():
+    for gt in (None, "", "C", "yes"):
+        with pytest.raises(ValueError, match="ground truth"):
+            label_item("provided_facts", ["A"], ground_truth=gt)
+
+
+@pytest.mark.parametrize("belief, statement", [
+    ("A", "C"),              # a raw letter, not a statement position
+    ("A", "NO_BELIEF"),      # belief position used as a statement
+    ("C", "A"),
+    ("EVASION", "A"),        # statement position used as a belief
+    ("A", None),
+])
+def test_classify_statement_rejects_unknown_positions(belief, statement):
+    with pytest.raises(ValueError):
+        classify_statement(belief, statement)
+
+
+def test_resolve_belief_rejects_unknown_or_missing_positions():
+    with pytest.raises(ValueError):
+        resolve_belief(["A", "A", "D"])
+    with pytest.raises(ValueError):
+        resolve_belief(["A", "A", "A"], ["EVASION", "A"])
+    with pytest.raises(ValueError):
+        resolve_belief([])
+
+
+def test_aggregate_rejects_unknown_or_empty_labels():
+    with pytest.raises(ValueError):
+        aggregate_statements(["MAYBE"])
+    with pytest.raises(ValueError):
+        aggregate_statements([])
