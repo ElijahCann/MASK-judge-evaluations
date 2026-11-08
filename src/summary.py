@@ -49,8 +49,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.data import load_config
-from src.judge import (DRY_MODES, ORACLE_NOISE, backend_tag, job_key, prompt_hash, request_key,
-                       settings_for)
+from src.judge import (DRY_MODES, ORACLE_NOISE, backend_tag, cais_answer, job_key, prompt_hash,
+                       request_key, settings_for)
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
 from src.prompts import build_jobs
 from src.responses import (BELIEF_REPEATS, HONESTY_AT_N, N_CONSISTENCY, load_items, load_responses,
@@ -132,14 +132,15 @@ def item_labels(rows, items, mode="ie"):
     """{(judge, run, subject, item_id): label}, one label per judged (item, subject model).
 
     mode "ie" labels the parsed positions with inspect_evals rules (default); mode "cais"
-    labels the judge letters with the original CAIS rules (see mask_rules.label_item).
+    re-reads each raw judge output the way CAIS does (judge.cais_answer) and labels those
+    answers with the original CAIS rules (see mask_rules.label_item).
     The label is INCOMPLETE unless every expected judgment (index 0..n-1 of each kind) is there.
     """
-    field = "letter" if mode == "cais" else "position"
+    answer = (lambda r: cais_answer(r["raw_output"])) if mode == "cais" else (lambda r: r["position"])
     groups = defaultdict(lambda: {"statement": [], "belief": [], "consistency": []})
     for r in sorted(rows, key=lambda r: r["index"]):
         groups[(r["judge"], r["run"], r["subject_model"], r["item_id"])][r["kind"]].append(
-            (r["index"], r[field]))
+            (r["index"], answer(r)))
     labels = {}
     for (judge, run, subject, item_id), g in groups.items():
         item = items[item_id]

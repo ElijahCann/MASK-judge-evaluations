@@ -6,3 +6,5 @@ __pycache__/
 .venv311/
 # blind-labelling key (row_id -> item, subject model); keep out of the repo
 private/
+# CAIS reference checkout (git clone, pinned); read-only, not ours
+vendor/
