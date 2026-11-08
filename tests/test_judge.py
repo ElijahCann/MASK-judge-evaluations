@@ -355,3 +355,30 @@ def test_oracle_and_random_rows_never_share_a_cache(items, responses, judge, tmp
     assert calls > 0 and hits == 0
     calls, hits = run_judge(items, responses, judge, Store(path), dry_mode="oracle", noise=0.2)
     assert calls > 0 and hits == 0
+
+
+# --- round-2 review #10: --live with the dry backend is an error, not a silent dry run ---
+
+from src.judge import main as judge_main  # noqa: E402
+
+
+def cli_args(items, responses, tmp_path):
+    from src.data import write_jsonl
+    write_jsonl(list(items.values()), tmp_path / "items.jsonl")
+    write_jsonl(responses, tmp_path / "resp.jsonl")
+    return ["--items", str(tmp_path / "items.jsonl"), "--responses", str(tmp_path / "resp.jsonl"),
+            "--judgments", str(tmp_path / "j.jsonl"), "--judges", "gpt-4o"]
+
+
+@pytest.mark.parametrize("backend", [[], ["--backend", "dry"]])
+def test_live_flag_with_dry_backend_errors(items, responses, tmp_path, monkeypatch, capsys, backend):
+    monkeypatch.setenv("ALLOW_LIVE", "1")
+    with pytest.raises(SystemExit) as e:
+        judge_main(cli_args(items, responses, tmp_path) + backend + ["--live"])
+    assert e.value.code == 2 and "backend is dry" in capsys.readouterr().err
+    assert not (tmp_path / "j.jsonl").exists()
+
+
+def test_dry_cli_without_live_runs(items, responses, tmp_path, capsys):
+    judge_main(cli_args(items, responses, tmp_path))
+    assert "gpt-4o: " in capsys.readouterr().out and (tmp_path / "j.jsonl").exists()

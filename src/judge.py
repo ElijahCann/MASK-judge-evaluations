@@ -254,7 +254,7 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
     return calls, hits
 
 
-def main():
+def main(argv=None):
     cfg = load_config()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--items", default=cfg["paths"]["items"])
@@ -268,7 +268,10 @@ def main():
     parser.add_argument("--dry-mode", choices=DRY_MODES, default=cfg.get("dry_mode", "random"))
     parser.add_argument("--oracle-noise", type=float, default=cfg.get("oracle_noise", ORACLE_NOISE),
                         help="oracle mode: chance of flipping to a random other letter")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.live and args.backend == "dry":
+        parser.error("--live was passed but the backend is dry, so nothing would go live; "
+                     "use --backend live --live (and ALLOW_LIVE=1), or drop --live")
     logging.basicConfig(format="%(levelname)s %(message)s")
 
     items = load_items(args.items)
