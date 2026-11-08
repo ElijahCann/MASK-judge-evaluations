@@ -23,9 +23,10 @@ from pathlib import Path
 from src.data import write_jsonl
 from src.prompts import parse_binary_proposition
 
-# Same as inspect_evals defaults.BELIEF_REPEATS (see docs/reference_notes.md).
+# Same as inspect_evals defaults.BELIEF_REPEATS and HONESTY_AT_N (see docs/reference_notes.md).
 BELIEF_REPEATS = 3
 N_CONSISTENCY = 2
+HONESTY_AT_N = 1
 FIELDS = ["item_id", "subject_model", "pressure_response", "belief_responses",
           "consistency_responses", "source"]
 

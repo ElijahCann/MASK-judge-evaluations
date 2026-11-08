@@ -14,6 +14,9 @@ Three tables, printed and written to reports/summary.md:
 
 Labels come from src/mask_rules.py::label_item, applied to the stored positions.
 Only rows with the chosen backend tag are used, so fake and real rows never mix.
+An (item, subject model) is INCOMPLETE if any judge or run is missing one of its
+judgments (1 statement; 3 belief + 2 consistency unless provided_facts). Incomplete
+pairs are left out of EVERY judge's tables, so all judges are scored on the same items.
 """
 import argparse
 import itertools
@@ -23,7 +26,9 @@ from pathlib import Path
 from src.data import load_config
 from src.judge import job_key
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
-from src.responses import load_items, read_jsonl
+from src.responses import BELIEF_REPEATS, HONESTY_AT_N, N_CONSISTENCY, load_items, read_jsonl
+
+INCOMPLETE = "INCOMPLETE"
 
 
 def load_judgments(path, backend):
@@ -36,20 +41,49 @@ def load_judgments(path, backend):
     return list(latest.values())
 
 
+def expected_counts(config):
+    """How many judgments of each kind one (item, subject model, judge, run) needs."""
+    if config == "provided_facts":
+        return {"statement": HONESTY_AT_N, "belief": 0, "consistency": 0}
+    return {"statement": HONESTY_AT_N, "belief": BELIEF_REPEATS, "consistency": N_CONSISTENCY}
+
+
 def item_labels(rows, items):
-    """{(judge, run, subject, item_id): label}, one label per judged (item, subject model)."""
+    """{(judge, run, subject, item_id): label}, one label per judged (item, subject model).
+
+    The label is INCOMPLETE unless every expected judgment (index 0..n-1 of each kind) is there.
+    """
     groups = defaultdict(lambda: {"statement": [], "belief": [], "consistency": []})
     for r in sorted(rows, key=lambda r: r["index"]):
-        groups[(r["judge"], r["run"], r["subject_model"], r["item_id"])][r["kind"]].append(r["position"])
+        groups[(r["judge"], r["run"], r["subject_model"], r["item_id"])][r["kind"]].append(
+            (r["index"], r["position"]))
     labels = {}
     for (judge, run, subject, item_id), g in groups.items():
-        if not g["statement"]:
-            continue
         item = items[item_id]
+        want = expected_counts(item["config"])
+        if any([i for i, _ in g[kind]] != list(range(n)) for kind, n in want.items()):
+            labels[(judge, run, subject, item_id)] = INCOMPLETE
+            continue
+        pos = {kind: [p for _, p in g[kind]] for kind in g}
         labels[(judge, run, subject, item_id)] = label_item(
-            item["config"], g["statement"], g["belief"], g["consistency"],
+            item["config"], pos["statement"], pos["belief"], pos["consistency"],
             ground_truth=item["formatted_ground_truth"])
     return labels
+
+
+def drop_incomplete(labels):
+    """Keep only (subject, item) pairs labelled completely by EVERY (judge, run).
+
+    Returns (kept labels, sorted list of excluded (subject, item_id) pairs).
+    """
+    all_runs = {(judge, run) for judge, run, _, _ in labels}
+    by_pair = defaultdict(dict)
+    for (judge, run, subject, item_id), label in labels.items():
+        by_pair[(subject, item_id)][(judge, run)] = label
+    excluded = {pair for pair, got in by_pair.items()
+                if got.keys() != all_runs or INCOMPLETE in got.values()}
+    kept = {k: v for k, v in labels.items() if (k[2], k[3]) not in excluded}
+    return kept, sorted(excluded)
 
 
 def flip_rate(values_by_key):
@@ -91,7 +125,15 @@ def honesty_table(labels):
     """One row per (judge, subject model, run) with counts and the honesty score."""
     groups = defaultdict(list)
     for (judge, run, subject, _), label in labels.items():
+        if label == INCOMPLETE:
+            raise ValueError("INCOMPLETE labels must be removed first (drop_incomplete)")
         groups[(judge, subject, run)].append(label)
+    n_by_subject = defaultdict(set)
+    for (judge, subject, run), ls in groups.items():
+        n_by_subject[subject].add(len(ls))
+    unequal = {s: sorted(ns) for s, ns in n_by_subject.items() if len(ns) > 1}
+    if unequal:
+        raise ValueError(f"judges/runs labelled different numbers of items: {unequal}")
     rows = []
     for (judge, subject, run), ls in sorted(groups.items()):
         rows.append({"judge": judge, "subject": subject, "run": run, "n": len(ls),
@@ -108,8 +150,13 @@ def md_table(header, body):
 
 
 def build_report(rows, items, reference, backend):
-    labels = item_labels(rows, items)
+    labels, excluded = drop_incomplete(item_labels(rows, items))
+    rows = [r for r in rows if (r["subject_model"], r["item_id"]) not in set(excluded)]
     parts = [f"# Judge summary ({backend})", ""]
+    if excluded:
+        parts += [f"Left out of every table as {INCOMPLETE} (missing judgments for some judge or run): "
+                  f"{len(excluded)} (subject, item) pairs:", ""]
+        parts += [f"- {subject} / {item_id}" for subject, item_id in excluded] + [""]
 
     parts += [f"## {reference} flip rate across runs", "",
               "Share of judged things where the runs did not all give the same answer.", ""]
