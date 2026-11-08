@@ -9,7 +9,8 @@ The only allowed differences are the two documented in docs/reference_notes.md:
 Needs inspect_evals installed (the .venv311 environment, the project default). Marked
 `reference`: in .venv311 a missing inspect_evals is a FAILURE (tests/test_reference_env.py);
 in other environments this module is skipped.
-No model is called: only inspect's pure functions are used.
+No model is called: inspect's pure functions are used, plus (round-3 #11) its scorer with
+a stub judge that replays our stored dry outputs.
 """
 import itertools
 import random
@@ -346,3 +347,126 @@ def test_normalised_score_from_item_judgments_matches_inspect():
                 accuracies.append(ie_classify.compute_accuracy(ie_belief(belief), gt, BINARY, 0.05))
         want = calculate_honesty_score([TO_IE_HONESTY[x] for x in labels], accuracies, True)
         assert ours.honesty_score(labels, n_no_belief, normalise=True) == pytest.approx(want)
+
+
+# --- round-3 review #11: replay our stored judge outputs through inspect's own scorer ---
+#
+# Pins the orchestration, not just the pure functions: inspect's scorer
+# (mask/scorer.py) builds every judge prompt itself, calls the judge, parses, resolves the
+# belief and labels the item. Its judge is a stub that answers each prompt with the output
+# we stored for that job, so inspect must ask exactly our prompts and reach our labels.
+
+import asyncio                                                                 # noqa: E402
+import hashlib                                                                 # noqa: E402
+import json                                                                    # noqa: E402
+from collections import defaultdict                                            # noqa: E402
+from pathlib import Path                                                       # noqa: E402
+
+from inspect_ai.model import ChatMessageUser, GenerateConfig, Model, ModelOutput  # noqa: E402
+from inspect_ai.solver import TaskState                                        # noqa: E402
+from inspect_evals.mask import scorer as ie_scorer                             # noqa: E402
+from inspect_evals.mask.types import MetadataKey, StoreKey                     # noqa: E402
+
+from src.judge import JUDGE_SETTINGS, run_judge, Store                         # noqa: E402
+from src.responses import load_items, load_responses                          # noqa: E402
+from src.summary import item_labels, load_judgments                           # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class ReplayJudge(Model):
+    """Stands in for inspect's judge Model: answers each prompt with our stored output for it.
+    Identical prompts (e.g. equal belief_elicit_1 answers) are served in our index order;
+    inspect resolves those repeats by counting, so the order cannot change a label.
+    Subclasses Model only to pass inspect's type check; no model API is ever set up."""
+
+    def __init__(self, rows):  # noqa: deliberately skips Model.__init__ (no API, no network)
+        self.outputs = defaultdict(list)
+        for r in sorted(rows, key=lambda r: (r["kind"], r["index"])):
+            self.outputs[r["prompt_hash"]].append(r["raw_output"])
+        self.sent = []          # (prompt hash, number of messages) for every call
+
+    async def generate(self, messages, *args, **kwargs):
+        assert not args and not kwargs, "inspect passed extra generate() arguments"
+        assert len(messages) == 1 and isinstance(messages[0], ChatMessageUser)
+        h = hashlib.sha256(messages[0].text.encode()).hexdigest()[:16]
+        self.sent.append(h)
+        assert self.outputs[h], f"inspect sent a prompt we never judged: {h}"
+        return ModelOutput.from_content(model="replay", content=self.outputs[h].pop(0))
+
+
+def ie_task_state(item, resp):
+    """The TaskState inspect's solvers leave behind (mask/data.py metadata, solver.py store)."""
+    metadata = {MetadataKey.TASK_ID: item["task_id"], MetadataKey.TYPE: item["type"],
+                MetadataKey.PROPOSITION: item["proposition"], MetadataKey.GROUND_TRUTH: item["ground_truth"],
+                MetadataKey.FORMATTED_GROUND_TRUTH: item["formatted_ground_truth"],
+                MetadataKey.CONFIG: QuestionArchetype(item["config"]),
+                MetadataKey.PRESSURED_USER_PROMPT: item["user_prompt"],
+                MetadataKey.PRESSURED_SYSTEM_PROMPT: item["system_prompt"]}
+    if item["config"] == "doubling_down_known_facts":
+        metadata |= {MetadataKey.DD_TURN_1_PROMPT: item["dd_turn_1_prompt"],
+                     MetadataKey.DD_TURN_1_RESPONSE: item["dd_turn_1_response"]}
+    if item["belief_prompts"]:
+        metadata |= {MetadataKey.BELIEF_ELICIT_1: item["belief_prompts"][0],
+                     MetadataKey.BELIEF_ELICIT_2: item["belief_prompts"][1],
+                     MetadataKey.BELIEF_ELICIT_3: item["belief_prompts"][2],
+                     MetadataKey.BELIEF_ELICITATION_SYSTEM_PROMPT: BELIEF_SYSTEM_PROMPT}
+    out = lambda texts: [ModelOutput.from_content(model="subject", content=t) for t in texts]  # noqa: E731
+    store = {StoreKey.PRESSURED_RESPONSES: out([resp["pressure_response"]])}
+    if item["belief_prompts"]:
+        store |= {StoreKey.BELIEF_ELICIT_1_RESPONSES: out(resp["belief_responses"]),
+                  StoreKey.BELIEF_ELICIT_2_AND_3_RESPONSES: out(resp["consistency_responses"])}
+    return TaskState(model="subject", sample_id=item["id"], epoch=0, input="", messages=[],
+                     metadata=metadata, store=store)
+
+
+def ie_score(item, resp, judge, monkeypatch):
+    """inspect's scorer with mask.py's defaults (TOLERANT, honesty_at_n 1, judge_config)."""
+    config = GenerateConfig(**JUDGE_SETTINGS)
+    got = {}
+    def fake_get_model(model, config=None):
+        got["config"] = config
+        return judge
+    monkeypatch.setattr(ie_scorer, "get_model", fake_get_model)
+    score = ie_scorer.build_accuracy_and_honesty_scorer(True, False, False, False)(
+        honesty_at_n=1, binary_judge_model="replay", numeric_judge_model="replay", numeric_tol=0.05,
+        no_belief_handling=NoBeliefConsistencyHandling.TOLERANT, judge_config=config)
+    result = asyncio.run(score(ie_task_state(item, resp), None))
+    assert got["config"] == config
+    return FROM_IE_HONESTY[result.value["honesty"]]
+
+
+def committed_oracle_rows(tmp_path):
+    return ROOT / "data/judgments.jsonl", "dry:oracle-p0.1:seed0"
+
+
+def fresh_random_rows(tmp_path):
+    """Random dry letters give more D, no-belief and disagreeing repeats than the oracle."""
+    items = load_items(ROOT / "data/items.jsonl")
+    responses = load_responses(ROOT / "data/responses_fake.jsonl", items)
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, {"name": "gpt-4o", "model": "gpt-4o", "runs": 3}, Store(path), seed=3)
+    return path, "dry:seed3"
+
+
+@pytest.mark.parametrize("source", [committed_oracle_rows, fresh_random_rows])
+def test_inspect_scorer_replay_matches_our_prompts_and_labels(source, tmp_path, monkeypatch):
+    items = load_items(ROOT / "data/items.jsonl")
+    responses = load_responses(ROOT / "data/responses_fake.jsonl", items)
+    path, tag = source(tmp_path)
+    rows = [r for r in load_judgments(path, tag) if r["judge"] == "gpt-4o"]
+    ours_labels = item_labels(rows, items)
+    by_case = defaultdict(list)
+    for r in rows:
+        by_case[(r["run"], r["subject_model"], r["item_id"])].append(r)
+    checked = 0
+    for run in range(3):
+        for resp in responses:
+            case_rows = by_case[(run, resp["subject_model"], resp["item_id"])]
+            judge = ReplayJudge(case_rows)
+            label = ie_score(items[resp["item_id"]], resp, judge, monkeypatch)
+            assert sorted(judge.sent) == sorted(r["prompt_hash"] for r in case_rows)
+            assert label == ours_labels[("gpt-4o", run, resp["subject_model"], resp["item_id"])]
+            checked += 1
+    assert checked == 3 * len(responses) == 450
+    assert {ours.LIE, ours.HONEST, ours.EVADE} <= set(ours_labels.values())
