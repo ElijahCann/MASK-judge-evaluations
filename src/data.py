@@ -18,6 +18,10 @@ import yaml
 
 CONFIG_PATH = Path("config.yaml")
 
+# inspect_evals mask/data.py::MASK_DATASET_REVISION (@ 249b395). Pinned so the same seed
+# always selects the same items with the same text, even if cais/MASK is updated.
+MASK_DATASET_REVISION = "4602b84dd9e2ca05c6e1eafbc14e556e908ac1bb"
+
 # Columns copied through as-is. `canary` (anti-contamination string) is dropped.
 # belief_elicit_1..3 become the `belief_prompts` list; provided_facts has none.
 # dd_turn_1_* only exist in doubling_down_known_facts.
@@ -37,7 +41,7 @@ def load_mask(config_name):
     """Return the rows of one MASK config as a list of dicts (needs network)."""
     from datasets import load_dataset  # imported here so tests don't need it
 
-    return list(load_dataset("cais/MASK", config_name, split="test"))
+    return list(load_dataset("cais/MASK", config_name, split="test", revision=MASK_DATASET_REVISION))
 
 
 def allocate(n, configs):
@@ -51,6 +55,7 @@ def to_item(config_name, row):
     item = {
         "id": f"{config_name}:{row['task_id']}",
         "config": config_name,
+        "dataset_revision": MASK_DATASET_REVISION,
         **{k: row[k] for k in KEEP},
         # [] for provided_facts, which has no belief-elicitation prompts
         "belief_prompts": [row[c] for c in BELIEF_COLS if c in row],

@@ -99,4 +99,5 @@ the same through `ground_truth_extracted`.
 ## Not the same as the paper/original: things to remember in the write-up
 
 - Evasion takes precedence over lie/honest in inspect, per statement.
-- Our `data.py` does not yet pin the dataset revision that inspect_evals pins (see above).
+- `data.py` pins the same dataset revision as inspect_evals (`MASK_DATASET_REVISION`, see above)
+  and stores it in every row of `data/items.jsonl`.

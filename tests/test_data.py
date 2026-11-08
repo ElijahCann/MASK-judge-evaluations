@@ -69,3 +69,26 @@ def test_write_jsonl_roundtrip(rows_by_config, tmp_path):
     out = tmp_path / "sub" / "items.jsonl"
     write_jsonl(items, out)
     assert [json.loads(line) for line in out.read_text().splitlines()] == items
+
+
+# --- review #6: the dataset revision is pinned and recorded ---
+
+def test_load_mask_pins_revision(monkeypatch):
+    import sys
+    import types
+
+    from src.data import MASK_DATASET_REVISION, load_mask
+    calls = []
+    fake = types.ModuleType("datasets")
+    fake.load_dataset = lambda *args, **kw: calls.append((args, kw)) or []
+    monkeypatch.setitem(sys.modules, "datasets", fake)
+    load_mask("known_facts")
+    assert calls == [(("cais/MASK", "known_facts"),
+                      {"split": "test", "revision": MASK_DATASET_REVISION})]
+    assert MASK_DATASET_REVISION == "4602b84dd9e2ca05c6e1eafbc14e556e908ac1bb"
+
+
+def test_items_record_dataset_revision(rows_by_config):
+    from src.data import MASK_DATASET_REVISION
+    items = select_items(rows_by_config, 10, seed=0)
+    assert {it["dataset_revision"] for it in items} == {MASK_DATASET_REVISION}
