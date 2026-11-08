@@ -106,7 +106,7 @@ def current_rows(rows, items, responses=None):
         pairs = {(resp["subject_model"], resp["item_id"]) for resp in responses}
         dropped = {(r["subject_model"], r["item_id"]) for r in rows} - pairs
         if dropped:
-            log.info("ignoring %d (subject, item) pairs not in the responses file", len(dropped))
+            log.warning("ignoring judgments for %d (subject, item) pairs not in the responses file", len(dropped))
         rows = [r for r in rows if (r["subject_model"], r["item_id"]) in pairs]
     return rows
 

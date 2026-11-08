@@ -387,3 +387,15 @@ def test_settings_header_fails_on_mixed_n_or_revision(items):
     with pytest.raises(ValueError, match="dataset revisions"):
         settings_section(rows, two_revs)
     assert "## Settings" in settings_section(rows, items)
+
+
+# --- round-3 review #10: extra judgment rows are reported at a level that shows ---
+
+def test_judgments_for_pairs_not_in_responses_log_a_warning(items, tmp_path, caplog):
+    import logging
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    caplog.set_level(logging.WARNING)       # what basicConfig leaves in place
+    build_report(load_judgments(path, "dry:seed0"), items, TWO_JUDGES, "dry:seed0", responses[1:])
+    assert [r.levelname for r in caplog.records if "not in the responses file" in r.message] == ["WARNING"]
