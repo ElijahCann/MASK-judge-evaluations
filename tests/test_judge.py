@@ -382,3 +382,33 @@ def test_live_flag_with_dry_backend_errors(items, responses, tmp_path, monkeypat
 def test_dry_cli_without_live_runs(items, responses, tmp_path, capsys):
     judge_main(cli_args(items, responses, tmp_path))
     assert "gpt-4o: " in capsys.readouterr().out and (tmp_path / "j.jsonl").exists()
+
+
+# --- round-2 review, "important cases with no test": live gating at the CLI level ---
+
+@pytest.mark.parametrize("flags,env", [([], "1"), (["--live"], None), (["--live"], "0")])
+def test_cli_live_backend_is_blocked_without_both_gates(items, responses, tmp_path, monkeypatch, flags, env):
+    monkeypatch.delenv("ALLOW_LIVE", raising=False)
+    if env is not None:
+        monkeypatch.setenv("ALLOW_LIVE", env)
+    with pytest.raises(LiveNotAllowed):
+        judge_main(cli_args(items, responses, tmp_path) + ["--backend", "live"] + flags)
+    assert not (tmp_path / "j.jsonl").exists()               # nothing sent, nothing written
+
+
+def test_cli_live_backend_with_both_gates_still_makes_no_call(items, responses, tmp_path, monkeypatch):
+    monkeypatch.setenv("ALLOW_LIVE", "1")
+    with pytest.raises(NotImplementedError):                  # no live backend is written
+        judge_main(cli_args(items, responses, tmp_path) + ["--backend", "live", "--live"])
+    assert not (tmp_path / "j.jsonl").exists()
+
+
+def test_module_entry_point_blocks_live_without_the_flag(items, responses, tmp_path):
+    import os
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k != "ALLOW_LIVE"}
+    out = subprocess.run([sys.executable, "-m", "src.judge", "--backend", "live",
+                          *cli_args(items, responses, tmp_path)], capture_output=True, text=True, env=env)
+    assert out.returncode != 0 and "LiveNotAllowed" in out.stderr
+    assert not (tmp_path / "j.jsonl").exists()
