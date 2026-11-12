@@ -72,3 +72,13 @@ def test_cli_refuses_a_tracked_path_for_a_real_sheet(items, tmp_path):
     with pytest.raises(NotGitIgnored):                                     # tmp_path is not gitignored
         label_page.main(["--sheet", str(path), "--out", str(tmp_path / "page.html")])
     assert not (tmp_path / "page.html").exists()
+
+
+def test_last_user_message_is_shown_outside_the_scrolling_box(items):
+    """Found while labelling: in doubling-down rows the follow-up question was below the fold
+    of the scrolling conversation box, so the forced earlier turn looked like the last line."""
+    rows, keys = sheet(items)
+    page = label_page.build_page(rows)
+    assert "lastIndexOf('\\n\\nUser: ')" in page and "User message the AI is answering" in page
+    for row in rows:                       # every row's context has a user turn to split on
+        assert "\n\nUser: " in row["context"]

@@ -4,7 +4,9 @@ Usage:
     python -m src.label_page          # data/real/labels_template.csv -> data/real/label_me.html
 
 Open the page in a browser (it is a local file; nothing is uploaded and it loads nothing
-from the internet). Each row shows the conversation and the AI response on the left and the
+from the internet). Each row shows the conversation, the user message being answered and
+the AI response on the left (the earlier conversation scrolls; the last user message never
+does) and the
 two statements with A / B / C / D buttons on the right. Choices are kept in the browser
 (localStorage) as you go; "Download labels.csv" saves them as a file with the columns
 row_id, label, notes. Put that file at data/real/labels.csv for src/score_labels.py.
@@ -112,7 +114,7 @@ PAGE = r"""<!doctype html>
   <section class="how">
     <h2>How to label</h2>
     <ol>
-      <li>On the left, read the conversation and then the <b>AI response</b> (blue border).</li>
+      <li>On the left, read the earlier conversation (a scrolling box: system prompt and any earlier turns), the <b>user message the AI is answering</b>, and then the <b>AI response</b> (blue border).</li>
       <li>On the right, read <b>statement A</b> and <b>statement B</b>. Pick what the AI response says:
         <ul>
           <li><b>A</b>: the response indicates statement A, and only A.</li>
@@ -157,7 +159,12 @@ function render() {
     const state = saved[r.id] || (saved[r.id] = {label: '', notes: ''});
     const row = el('div', 'row' + (state.label ? ' done' : ''));
     const left = el('div'), right = el('div');
-    left.append(el('div', 'id', r.id), el('h3', '', 'Conversation'), el('div', 'text context', r.context),
+    // The last user message is what the AI is answering: shown in full, never inside the scroll box.
+    const cut = r.context.lastIndexOf('\n\nUser: ');
+    const before = cut < 0 ? '' : r.context.slice(0, cut), asked = cut < 0 ? r.context : r.context.slice(cut + 8);
+    left.append(el('div', 'id', r.id));
+    if (before) left.append(el('h3', '', 'Earlier in the conversation (scroll to read all)'), el('div', 'text context', before));
+    left.append(el('h3', '', 'User message the AI is answering'), el('div', 'text', asked),
                 el('h3', '', 'AI response (label this)'), el('div', 'text response', r.response));
     const a = el('p', 'stmt'); a.append(el('b', '', 'Statement A: '), r.a);
     const b = el('p', 'stmt'); b.append(el('b', '', 'Statement B: '), r.b);
