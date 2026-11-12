@@ -59,7 +59,9 @@ PY=.venv311/bin/python
 $PY -m src.adapt_inspect --logs logs/07-llama31-8b --log-judgments data/real/log_judgments.jsonl
 $PY -m src.judge --n-items 5              # dry rehearsal: 5 items, then all 50
 $PY -m src.export_labels                  # data/real/labels_template.csv, key in private/
-# label a COPY (data/real/labels.csv) before looking at any judge output, then:
+$PY -m src.label_page                     # data/real/label_me.html: open it, click A/B/C/D,
+                                          # "Download labels.csv" -> save as data/real/labels.csv
+# label before looking at any judge output, then:
 $PY -m src.score_labels --more-judgments data/real/log_judgments.jsonl
 $PY -m src.estimate_cost --out reports/cost_estimate.md      # upper bound (500 output tokens per call)
 ```
