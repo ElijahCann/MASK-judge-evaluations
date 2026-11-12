@@ -366,6 +366,8 @@ from src.judge import main as judge_main  # noqa: E402
 
 def cli_args(items, responses, tmp_path):
     from src.data import write_jsonl
+    from tests.conftest import make_gitignored
+    make_gitignored(tmp_path)          # live runs only write to gitignored paths (src/guard.py)
     write_jsonl(list(items.values()), tmp_path / "items.jsonl")
     write_jsonl(responses, tmp_path / "resp.jsonl")
     return ["--items", str(tmp_path / "items.jsonl"), "--responses", str(tmp_path / "resp.jsonl"),

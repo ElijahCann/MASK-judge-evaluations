@@ -1,0 +1,23 @@
+#!/bin/sh
+# Blocks commits that would put private data in the repo (see src/guard.py):
+#   1. any file under logs/, data/real/ or private/ (e.g. added with `git add -f`);
+#   2. any staged .jsonl/.json file with a judgment row from a real judge or from the private logs
+#      (backend tag "live" or "inspect_log"), wherever the file is.
+# Install once per clone:  git config core.hooksPath hooks
+status=0
+for file in $(git diff --cached --name-only --diff-filter=ACMR); do
+    case "$file" in
+        logs/*|data/real/*|private/*)
+            echo "pre-commit: $file is private data (logs/, data/real/, private/) and must not be committed" >&2
+            status=1
+            continue ;;
+    esac
+    case "$file" in
+        *.jsonl|*.json)      # data files only: code, tests and docs may mention the tags
+            if git show ":$file" | grep -Eq '"backend": *"(live|inspect_log)"'; then
+                echo "pre-commit: $file holds judgment rows from a live judge or the private logs" >&2
+                status=1
+            fi ;;
+    esac
+done
+exit $status

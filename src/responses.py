@@ -1,6 +1,6 @@
 """The standard subject-model response format, plus a fake fixture for testing.
 
-One row per (item, subject model) in data/responses.jsonl:
+One row per (item, subject model) in a responses file:
 
     item_id               matches `id` in data/items.jsonl
     subject_model         name of the model that answered
@@ -10,10 +10,10 @@ One row per (item, subject model) in data/responses.jsonl:
     source                where the row came from ("fake", "inspect_log", ...)
 
 provided_facts items have no belief prompts, so both lists are empty for them.
-Adapters for real data convert into this format; they are not written yet.
+src/adapt_inspect.py converts Inspect logs into this format (data/real/responses.jsonl).
 
 Usage:
-    python -m src.responses --n 10 --out data/responses_fake.jsonl
+    python -m src.responses --n 10 --out data/fake/responses.jsonl
 """
 import argparse
 import json
@@ -136,7 +136,7 @@ def main():
     parser.add_argument("--items", default="data/items.jsonl")
     parser.add_argument("--n", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", default="data/responses_fake.jsonl")
+    parser.add_argument("--out", default="data/fake/responses.jsonl")
     args = parser.parse_args()
 
     items = load_items(args.items)

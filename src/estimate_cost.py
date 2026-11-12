@@ -1,17 +1,22 @@
 """Estimate the token count and cost of running every judge over a responses file.
 
 Usage (offline, no API calls):
-    python -m src.estimate_cost --responses data/responses_fake.jsonl --n-items 5
-    python -m src.estimate_cost --responses data/responses.jsonl --out reports/cost_estimate.md
+    python -m src.estimate_cost --responses data/fake/responses.jsonl --n-items 5
+    python -m src.estimate_cost --out reports/cost_estimate.md           # real: data/real/
+    python -m src.estimate_cost --measured \
+        --items data/real/items_full.jsonl --responses data/real/responses_full.jsonl   # full budget
 
 Calls = items x subject models x judge prompts per response x judge runs
-(gpt-4o runs 3 times, see config.yaml). The prompts are the same ones src/judge.py
+(gpt-4o runs 3 times, see config.yaml), for every enabled judge. The prompts are the same ones src/judge.py
 sends (`build_jobs`), so the count matches a real run.
 
 Tokens are counted with tiktoken (o200k_base) if it is installed, otherwise
 estimated as characters / 4. Either way it is only an approximation for non-OpenAI
 judges, because their tokenizers differ. Output tokens are an assumption
 (--output-tokens, default = each judge's max_tokens cap, so the cost is an upper bound).
+With --measured, a judge that has live rows in the judgments file uses the mean
+output_tokens of those rows instead (what the provider billed, hidden reasoning included),
+so a small live pilot turns the upper bound into an estimate for any responses file.
 The estimate ignores the judgments.jsonl cache, so it is the cost of a cold run.
 
 Prices come from config.yaml. While any price is null the token table is still
@@ -21,10 +26,10 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.data import load_config
-from src.judge import settings_for
+from src.data import load_config, select_judges
+from src.judge import backend_tag, settings_for
 from src.prompts import build_jobs
-from src.responses import load_items, load_responses
+from src.responses import load_items, load_responses, read_jsonl
 
 CHARS_PER_TOKEN = 4  # fallback when tiktoken is missing
 
@@ -57,14 +62,26 @@ def missing_prices(judge):
     return [k for k in ("price_input_per_mtok", "price_output_per_mtok") if judge.get(k) is None]
 
 
-def estimate(judges, n_calls, in_tokens, output_tokens=None, settings=None):
+def measured_output_tokens(path, backend="live"):
+    """{judge: (mean output_tokens per call, n rows)} over rows of `backend` that record usage."""
+    seen = {}
+    for r in read_jsonl(path) if Path(path).exists() else []:
+        if r["backend"] == backend and r.get("output_tokens") is not None:
+            seen.setdefault(r["judge"], []).append(r["output_tokens"])
+    return {judge: (sum(v) / len(v), len(v)) for judge, v in seen.items()}
+
+
+def estimate(judges, n_calls, in_tokens, output_tokens=None, settings=None, measured=None):
     """One row per judge. Cost is None while a price is missing.
-    output_tokens=None assumes each judge uses its whole max_tokens cap (settings_for)."""
+    Output tokens per call: `output_tokens` if given, else the judge's measured mean
+    (`measured`, from measured_output_tokens), else its whole max_tokens cap (settings_for)."""
     rows = []
     for j in judges:
         calls = n_calls * j["runs"]
         tin = in_tokens * j["runs"]
-        tout = calls * (output_tokens or settings_for(j, settings)["max_tokens"])
+        per_call = output_tokens or (measured or {}).get(j["name"], (None,))[0] \
+            or settings_for(j, settings)["max_tokens"]
+        tout = round(calls * per_call)
         cost = None
         if not missing_prices(j):
             cost = tin / 1e6 * j["price_input_per_mtok"] + tout / 1e6 * j["price_output_per_mtok"]
@@ -96,8 +113,18 @@ def main():
     parser.add_argument("--n-items", type=int, help="only the first N items that have responses")
     parser.add_argument("--output-tokens", type=int,
                         help="assumed output tokens per call (default: each judge's max_tokens cap)")
+    parser.add_argument("--judges", nargs="+", help="judge names (default: every enabled judge in config.yaml)")
+    parser.add_argument("--include-disabled", action="store_true",
+                        help="allow judges with `enabled: false` in config.yaml")
+    parser.add_argument("--measured", action="store_true",
+                        help="use each judge's mean output tokens from live rows in --judgments")
+    parser.add_argument("--judgments", default=cfg["paths"]["judgments"])
     parser.add_argument("--out", help="also write the table to this file (e.g. reports/cost_estimate.md)")
     args = parser.parse_args()
+    try:
+        judges = select_judges(cfg, args.judges, args.include_disabled)
+    except ValueError as e:
+        parser.error(str(e))
 
     items = load_items(args.items)
     responses = load_responses(args.responses, items)
@@ -107,9 +134,15 @@ def main():
 
     count, method = get_counter()
     n_calls, in_tokens, per_config = count_prompts(items, responses, count)
-    rows = estimate(cfg["judges"], n_calls, in_tokens, args.output_tokens, cfg["judge_settings"])
+    measured = measured_output_tokens(args.judgments, backend_tag("live", 0)) if args.measured else {}
+    rows = estimate(judges, n_calls, in_tokens, args.output_tokens, cfg["judge_settings"], measured)
 
     assumed = args.output_tokens or "each judge's max_tokens cap"
+    if measured and not args.output_tokens:
+        assumed = "measured mean of live calls (" + ", ".join(
+            f"{j['name']}: {measured[j['name']][0]:.0f} over {measured[j['name']][1]} calls"
+            if j["name"] in measured else f"{j['name']}: no live rows, max_tokens cap"
+            for j in judges) + ")"
     n_items = len({r["item_id"] for r in responses})
     n_models = len({r["subject_model"] for r in responses})
     report = [
@@ -122,7 +155,7 @@ def main():
         "",
         format_table(rows),
     ]
-    unpriced = {j["name"]: missing_prices(j) for j in cfg["judges"] if missing_prices(j)}
+    unpriced = {j["name"]: missing_prices(j) for j in judges if missing_prices(j)}
     if unpriced:
         report += ["", "Cost not estimated for these judges: fill in their prices in config.yaml:"]
         report += [f"- {name}: {', '.join(keys)}" for name, keys in unpriced.items()]

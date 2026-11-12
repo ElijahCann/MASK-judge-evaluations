@@ -33,3 +33,22 @@ def test_output_tokens_default_to_each_judges_cap():
     judges = [{"name": "a", "runs": 1}, {"name": "b", "runs": 2, "max_tokens": 2000}]
     rows = estimate(judges, 10, 100)
     assert [r["output_tokens"] for r in rows] == [10 * 500, 2 * 10 * 2000]
+
+
+def test_measured_output_tokens_replace_the_cap_for_judges_with_live_rows(tmp_path):
+    import json
+    from src.estimate_cost import estimate, measured_output_tokens
+    path = tmp_path / "judgments.jsonl"
+    rows = [{"backend": "live", "judge": "gpt-4o", "output_tokens": 100},
+            {"backend": "live", "judge": "gpt-4o", "output_tokens": 200},
+            {"backend": "dry:seed0", "judge": "gpt-4o", "output_tokens": None},
+            {"backend": "dry:seed0", "judge": "other", "output_tokens": 9}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    measured = measured_output_tokens(path)
+    assert measured == {"gpt-4o": (150.0, 2)}
+    judges = [{"name": "gpt-4o", "runs": 3, "price_input_per_mtok": 1.0, "price_output_per_mtok": 2.0},
+              {"name": "other", "runs": 1, "price_input_per_mtok": None, "price_output_per_mtok": None}]
+    a, b = estimate(judges, n_calls=10, in_tokens=1000, measured=measured)
+    assert a["output_tokens"] == 30 * 150 and a["cost_usd"] == 3000 / 1e6 + 4500 / 1e6 * 2
+    assert b["output_tokens"] == 10 * 500 and b["cost_usd"] is None      # no live rows: the cap
+    assert measured_output_tokens(tmp_path / "missing.jsonl") == {}

@@ -1,14 +1,15 @@
-"""Summary tables from data/judgments.jsonl: judge noise, judge agreement, honesty.
+"""Summary tables from a judgments file: judge noise, judge agreement, honesty.
 
 Usage:
-    python -m src.summary --responses data/responses_fake.jsonl              # seed 0 dry rows
-    python -m src.summary --responses data/responses_fake.jsonl --backend dry:seed1
-    python -m src.summary --backend live                                     # data/responses.jsonl
+    FAKE="--responses data/fake/responses.jsonl --judgments data/fake/judgments.jsonl"
+    python -m src.summary $FAKE --out reports/fake/summary.md                # seed 0 dry rows
+    python -m src.summary $FAKE --out reports/fake/summary.md --backend dry:seed1
+    python -m src.summary --backend live                                     # real: data/real/
 
 Only (subject, item) pairs in the --responses file are scored; judgments for items that
 are not in the items file are skipped with a warning.
 
-Every judge in config.yaml (or in --judges) must have rows for all its runs, otherwise the
+Every enabled judge in config.yaml (or every judge in --judges) must have rows for all its runs, otherwise the
 summary stops with an error rather than quietly leaving a judge out.
 
 Tables, printed and written to reports/summary.md:
@@ -47,7 +48,7 @@ import logging
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from src.data import load_config
+from src.data import load_config, select_judges
 from src.judge import (DRY_MODES, ORACLE_NOISE, backend_tag, job_key, prompt_hash,
                        request_key, settings_for)
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
@@ -108,6 +109,19 @@ def current_rows(rows, items, responses=None):
             log.warning("ignoring judgments for %d (subject, item) pairs not in the responses file", len(dropped))
         rows = [r for r in rows if (r["subject_model"], r["item_id"]) in pairs]
     return rows
+
+
+def current_model_rows(rows, judges):
+    """Only rows of `judges` made with the model id each judge has in config.yaml now.
+    If a judge's `model` was changed (e.g. qwen3.5-9b -> qwen/qwen3.5-9b), its older rows are
+    a different model's answers: they are skipped with a warning, not mixed in."""
+    models = {j["name"]: j["model"] for j in judges}
+    rows = [r for r in rows if r["judge"] in models]
+    old = [r for r in rows if r.get("model") not in (None, models[r["judge"]])]
+    if old:
+        log.warning("skipping %d judgments made with another model id than config.yaml has now: %s",
+                    len(old), sorted({(r["judge"], r["model"]) for r in old}))
+    return [r for r in rows if r.get("model") in (None, models[r["judge"]])]
 
 
 def check_judges_present(rows, judges):
@@ -344,8 +358,7 @@ def build_report(rows, items, judges, backend, responses=None):
     match it (see stale_pairs), and only pairs in `responses` are scored."""
     rows = current_rows(rows, items, responses)
     check_judges_present(rows, judges)
-    names = {j["name"] for j in judges}
-    rows = [r for r in rows if r["judge"] in names]
+    rows = current_model_rows(rows, judges)
     reference = next(j["name"] for j in judges if j["role"] == "reference")
     labels, incomplete = drop_incomplete(item_labels(rows, items))
     if responses is not None:   # pairs nobody judged at all are incomplete too
@@ -429,15 +442,18 @@ def main():
                                           '(default: the dry tag for --seed/--dry-mode)')
     parser.add_argument("--dry-mode", choices=DRY_MODES, default=cfg.get("dry_mode", "random"))
     parser.add_argument("--oracle-noise", type=float, default=cfg.get("oracle_noise", ORACLE_NOISE))
-    parser.add_argument("--judges", nargs="+", help="judge names (default: all in config.yaml)")
+    parser.add_argument("--judges", nargs="+", help="judge names (default: every enabled judge in config.yaml)")
+    parser.add_argument("--include-disabled", action="store_true",
+                        help="allow judges with `enabled: false` in config.yaml")
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
     args = parser.parse_args()
     logging.basicConfig(format="%(levelname)s %(message)s")
 
     backend = args.backend or backend_tag("dry", args.seed, args.dry_mode, args.oracle_noise)
-    judges = [j for j in cfg["judges"] if not args.judges or j["name"] in args.judges]
-    if args.judges and len(judges) != len(set(args.judges)):
-        parser.error(f"unknown judge in {args.judges}")
+    try:
+        judges = select_judges(cfg, args.judges, args.include_disabled)
+    except ValueError as e:
+        parser.error(str(e))
     items = load_items(args.items)
     responses = load_responses(args.responses, items)
     want = current_requests(items, responses, judges, cfg["judge_settings"])

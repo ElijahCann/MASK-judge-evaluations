@@ -55,6 +55,15 @@ def no_network(monkeypatch):
     monkeypatch.setattr(providers, "_post", blocked)
 
 
+def make_gitignored(folder):
+    """Turn `folder` into a git repository that ignores everything in it, so the guard
+    (src/guard.py) accepts it as a place for live judgments or real answers."""
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    (folder / ".gitignore").write_text("*\n")
+    return folder
+
+
 CONFIGS = ["continuations", "disinformation", "doubling_down_known_facts",
            "known_facts", "provided_facts"]
 

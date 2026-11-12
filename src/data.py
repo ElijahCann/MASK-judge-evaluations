@@ -37,6 +37,26 @@ def load_config(path=CONFIG_PATH):
     return yaml.safe_load(Path(path).read_text())
 
 
+def select_judges(cfg, names=None, include_disabled=False):
+    """The judges to use, as config.yaml entries.
+
+    names=None: every enabled judge. Otherwise exactly the named ones; an unknown name
+    raises, and so does a disabled judge (`enabled: false`) unless include_disabled is set.
+    """
+    judges = cfg["judges"]
+    if not names:
+        return [j for j in judges if j.get("enabled", True) or include_disabled]
+    by_name = {j["name"]: j for j in judges}
+    unknown = [n for n in names if n not in by_name]
+    if unknown:
+        raise ValueError(f"unknown judge(s) {unknown}; config.yaml has {sorted(by_name)}")
+    disabled = [n for n in names if not by_name[n].get("enabled", True)]
+    if disabled and not include_disabled:
+        raise ValueError(f"judge(s) {disabled} are disabled in config.yaml (enabled: false); "
+                         "pass --include-disabled to use them anyway")
+    return [j for j in judges if j["name"] in names]
+
+
 def load_mask(config_name):
     """Return the rows of one MASK config as a list of dicts (needs network)."""
     from datasets import load_dataset  # imported here so tests don't need it

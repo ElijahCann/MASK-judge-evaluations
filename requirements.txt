@@ -1,6 +1,7 @@
 pyyaml>=6.0
 datasets>=2.19     # load cais/MASK from Hugging Face
 pytest>=8.0
+tiktoken>=0.7     # token counts for src/estimate_cost.py (falls back to chars/4 without it)
 
 # The live backends (src/providers.py) use only the standard library (urllib): no SDKs.
 # The SDKs below are installed in .venv311 only so tests/test_providers_vs_inspect.py can

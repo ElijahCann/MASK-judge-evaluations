@@ -228,6 +228,8 @@ def test_live_call_judge_goes_through_providers_only_with_both_gates(monkeypatch
 
 def live_cli(items, tmp_path, monkeypatch, *extra):
     from src.data import write_jsonl
+    from tests.conftest import make_gitignored
+    make_gitignored(tmp_path)          # live runs only write to gitignored paths (src/guard.py)
     write_jsonl(list(items.values()), tmp_path / "items.jsonl")
     write_jsonl(make_fake_responses(list(items.values()), n=1), tmp_path / "resp.jsonl")
     sent = []
@@ -283,3 +285,56 @@ def test_max_calls_does_not_limit_the_dry_backend(items, tmp_path, monkeypatch, 
                 "--judgments", str(tmp_path / "j.jsonl"), "--judges", "gpt-4o", "--max-calls", "1"])
     assert len(rows(tmp_path)) > 1
     assert all(r["input_tokens"] is None and r["output_tokens"] is None for r in rows(tmp_path))
+
+
+# --- retries and malformed replies ---------------------------------------------
+
+def flaky_post(failures, reply):
+    """A fake _post that raises each error in `failures` in turn, then returns `reply`."""
+    calls = []
+    def post(url, headers, body):
+        calls.append(url)
+        if len(calls) <= len(failures):
+            raise failures[len(calls) - 1]
+        return reply
+    return post, calls
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, None])
+def test_rate_limits_server_errors_and_timeouts_are_retried(status, monkeypatch):
+    post, calls = flaky_post([providers.ProviderError("x", status)] * 2, CHAT_REPLY)
+    waits = []
+    monkeypatch.setattr(providers, "_post", post)
+    monkeypatch.setattr(providers.time, "sleep", waits.append)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    out = providers.call("p", JUDGES["gpt-4o"], JUDGE_SETTINGS)
+    assert len(calls) == 3 and waits == list(providers.RETRY_WAITS[:2])
+    assert out["text"] == CHAT_REPLY["choices"][0]["message"]["content"]
+
+
+def test_other_http_errors_are_not_retried_and_retries_give_up(monkeypatch):
+    monkeypatch.setattr(providers.time, "sleep", lambda s: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    post, calls = flaky_post([providers.ProviderError("bad request", 400)], CHAT_REPLY)
+    monkeypatch.setattr(providers, "_post", post)
+    with pytest.raises(providers.ProviderError, match="bad request"):
+        providers.call("p", JUDGES["gpt-4o"], JUDGE_SETTINGS)
+    assert len(calls) == 1
+    post, calls = flaky_post([providers.ProviderError("busy", 429)] * 10, CHAT_REPLY)
+    monkeypatch.setattr(providers, "_post", post)
+    with pytest.raises(providers.ProviderError, match="busy"):
+        providers.call("p", JUDGES["gpt-4o"], JUDGE_SETTINGS)
+    assert len(calls) == len(providers.RETRY_WAITS) + 1
+
+
+@pytest.mark.parametrize("body", [{"error": {"message": "upstream failed", "code": 502}}, {"id": "x"}])
+def test_reply_without_an_answer_is_a_clear_error(body):
+    with pytest.raises(providers.ProviderError, match="qwen3.5-9b"):
+        providers.parse_response(JUDGES["qwen3.5-9b"], body)
+
+
+def test_call_records_the_answering_model_and_the_time(monkeypatch):
+    monkeypatch.setattr(providers, "_post", lambda *a: CHAT_REPLY | {"model": "gpt-4o-2024-08-06"})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    out = providers.call("p", JUDGES["gpt-4o"], JUDGE_SETTINGS)
+    assert out["response_model"] == "gpt-4o-2024-08-06" and out["called_at"].endswith("+00:00")

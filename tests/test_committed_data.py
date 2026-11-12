@@ -12,7 +12,7 @@ from src.data import MASK_DATASET_REVISION
 from src.judge import CACHE_KEY_FIELDS
 from src.responses import load_items, load_responses
 
-ITEMS, JUDGMENTS, FAKE = Path("data/items.jsonl"), Path("data/judgments.jsonl"), Path("data/responses_fake.jsonl")
+ITEMS, JUDGMENTS, FAKE = Path("data/items.jsonl"), Path("data/fake/judgments.jsonl"), Path("data/fake/responses.jsonl")
 ROW_FIELDS = set(CACHE_KEY_FIELDS) | {"config", "raw_output", "letter", "position", "belief_repeats_n",
                                       "honesty_at_n", "finish_reason", "reasoning_tokens"}
 
@@ -29,7 +29,7 @@ def test_committed_judgments_have_the_current_row_format():
     assert rows
     for r in rows:
         assert ROW_FIELDS <= r.keys(), ROW_FIELDS - r.keys()
-        assert r["backend"] == "live" or re.fullmatch(r"dry:.*seed\d+", r["backend"])
+        assert re.fullmatch(r"dry:.*seed\d+", r["backend"])      # never live rows in the repo
 
 
 def test_fake_responses_match_the_items_file():

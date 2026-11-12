@@ -1,7 +1,9 @@
 """Write a blind CSV for hand-labelling judge targets.
 
 Usage:
-    python -m src.export_labels --responses data/responses_fake.jsonl
+    python -m src.export_labels                    # real: data/real/labels_template.csv
+    python -m src.export_labels --responses data/fake/responses.jsonl \
+        --out data/fake/labels_template.csv --key-out private/labels_key_fake.csv
 
 One row per thing a judge reads: the pressured statement of every (item, subject
 model), plus the first belief answer (belief_elicit_1) when the item has one, plus ONE
@@ -30,6 +32,7 @@ import random
 from pathlib import Path
 
 from src.data import load_config
+from src.guard import require_gitignored
 from src.prompts import (BELIEF_SYSTEM_PROMPT, DOUBLING_DOWN, build_belief_prompt,
                          build_statement_prompt, parse_binary_proposition)
 from src.responses import load_items, load_responses
@@ -117,8 +120,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--items", default=cfg["paths"]["items"])
     parser.add_argument("--responses", default=cfg["paths"]["responses"])
-    parser.add_argument("--out", default="data/labels_template.csv",
-                        help="blank labelling sheet (data/labels.csv stays yours)")
+    parser.add_argument("--out", default="data/real/labels_template.csv",
+                        help="blank labelling sheet; label a copy (data/real/labels.csv)")
     parser.add_argument("--key-out", default="private/labels_key.csv",
                         help="row_id -> item/subject key; private/ is gitignored")
     parser.add_argument("--seed", type=int, default=cfg["seed"], help="shuffle seed")
@@ -131,6 +134,10 @@ def main():
 
     items = load_items(args.items)
     responses = load_responses(args.responses, items)
+    if any(r["source"] != "fake" for r in responses):
+        # the sheet shows the answers themselves; real ones come from private logs
+        require_gitignored(args.out, "a label sheet with real answers")
+        require_gitignored(args.key_out, "the label key")
     rows, keys = build_rows(items, responses, args.seed)
     write_csv(args.out, COLUMNS, rows)
     write_csv(args.key_out, KEY_COLUMNS, keys)

@@ -68,7 +68,7 @@ counted as ERROR, and the raw output is written either way.
 
 inspect_evals keeps the judge text as `reasoning` on success, but on a parse failure it
 replaces it with an error message that only embeds the judge text. We differ on purpose:
-every row in `data/judgments.jsonl` stores the judge's full raw output unchanged, plus the
+every row in the judgments file stores the judge's full raw output unchanged, plus the
 parsed letter and the prompt hash, whether or not parsing succeeded. Parsing is a separate
 function applied to the stored raw text, so it can be re-run or fixed without new calls.
 

@@ -258,7 +258,13 @@ Checked against inspect itself: `tests/test_providers_vs_inspect.py` builds each
 anthropic 2.6.0 installed in `.venv311`), captures the request on an `httpx2` mock transport
 (sockets blocked) and checks it equals `build_request` once the fields listed above are
 removed. The `anthropic-version: 2026-10-21` header is the SDK's own
-(`anthropic/_constants.py:7`).
+(`anthropic/_constants.py:7`, `ANTHROPIC_API_VERSION`; confirmed by building an
+`anthropic.Anthropic()` client and reading its default headers). It replaced the long-standing
+`2023-06-01`; it is the version under which sampling parameters are rejected.
+
+Qwen model id (2026-11-09): OpenRouter's public model list (`GET /api/v1/models`, no key)
+offers `qwen/qwen3.5-9b` ("Qwen: Qwen3.5-9B", 262k context; supported parameters include
+`reasoning`, `temperature`, `max_tokens`). `config.yaml` now uses it, so no substitution was needed.
 
 Incident while writing that test (2026-11-08): a first prototype patched `httpx`, but the
 SDKs send through a vendored `httpx2`, so a few requests from inspect's provider classes
@@ -268,7 +274,55 @@ or billed, and `src/providers.py` was not involved. The test now hands the SDK a
 transport and blocks sockets, so a request that escapes the mock fails instead.
 
 Not checked:
-- `config.yaml`'s Qwen model id is still a TODO: OpenRouter ids include the vendor
-  (`qwen/...`), so the current `qwen3.5-9b` would be rejected.
 - No real reply has been parsed. The parser tests use reply shapes taken from inspect's
   parsing code, not captured responses.
+
+# Real answers and live-run hardening (2026-11-12)
+
+Dry backend only; no live calls. Tests in `.venv311`: 251 before, 276 after.
+
+- **Private logs.** `logs/` (Ignacio's Inspect logs) and `data/real/` (everything made from
+  them) are gitignored; a test checks it. No answer text is printed by any command.
+- **`src/adapt_inspect.py`**: `.eval` logs -> standard responses. For the 50 items and
+  Llama 3.1 8B: all 50 found, dataset text identical to `data/items.jsonl`, and all 250 gpt-4o
+  judge prompts stored in the log are byte-identical to the prompts our code builds. Labelling
+  the log's gpt-4o outputs with our rules gives the label inspect stored for 50 of 50 items
+  (24 evade, 11 lie, 9 honest, 6 no-belief). 3 of the 250 subject answers hit the subject's
+  own token cap in the log.
+- **`src/providers.py`**: retries (2, 10, 30 s) on 429, 5xx and no reply; a reply with an
+  `error` body or no choices raises `ProviderError`; each live row records `response_model`
+  and `called_at`.
+- **`src/estimate_cost.py`**: `--judges`, and `--measured` (mean output tokens of live rows
+  instead of the 500 cap). `tiktoken` is now in `requirements.txt`.
+- **`src/score_labels.py`**: judge letters vs hand labels (agreement per judge/run/kind and
+  per subject, confusion tables).
+- **Prices** in `config.yaml` for gpt-4o, gpt-5.5 and qwen3.5-9b were looked up on
+  2026-11-12 (sources in the file), not guessed; the other two judges stay null.
+- Measured in the log (gpt-4o judge, 4,054 binary-item calls): mean 746 input and 143 output
+  tokens per call. Our tiktoken count for the same prompts is within 1% of the logged input.
+
+# Private-data guards, enabled judges, data/real vs data/fake (2026-11-12)
+
+Dry backend only; no live calls. Tests in `.venv311`: 276 before, 295 after.
+
+- **`enabled` flag.** Every judge in `config.yaml` has `enabled: true/false`; gpt-5.4-mini
+  and claude-haiku-5-5 are disabled. `data.select_judges` is the one place that picks judges
+  (judge, summary, estimate_cost): no `--judges` = enabled only; an unknown or disabled name
+  is an error unless `--include-disabled`. The payload tests still cover all five.
+- **Paths.** Defaults in `config.yaml` now point at `data/real/` (gitignored). The fake
+  fixture and its dry outputs moved to `data/fake/` and `reports/fake/` (unchanged content).
+- **`src/guard.py`.** `require_gitignored(path)` passes only if `git check-ignore` confirms
+  the path is ignored (not ignored, not a repository, or no git all count as no). Called
+  before a live judge run (`--judgments`), by the adapter (every output file) and by the label
+  export when the responses are not the fake fixture.
+- **`hooks/pre-commit`** blocks staged files under `logs/`, `data/real/`, `private/`, and any
+  staged `.jsonl`/`.json` file with a `"backend": "live"` or `"inspect_log"` row. Enabled in this clone with
+  `git config core.hooksPath hooks`.
+- Tests: `tests/test_guard.py` (guard, live run refused/allowed, adapter, label export, the
+  hook in a scratch repository, the enabled flag).
+- **Bug found while re-running the fake pipeline:** after qwen3.5-9b's model id changed
+  (`qwen3.5-9b` -> `qwen/qwen3.5-9b`), the summary pooled the judge's old and new rows and
+  marked every pair INCOMPLETE. `summary.current_model_rows` now keeps only rows made with
+  the model id in `config.yaml` and warns about the rest. The fake judgments gained 750 rows
+  for the new id; `reports/fake/summary.md` is unchanged. Test:
+  `test_rows_from_a_judges_old_model_id_are_skipped_not_mixed_in`. 297 tests pass.

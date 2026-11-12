@@ -233,7 +233,7 @@ def test_d_rates_per_judge():
 
 def test_report_shows_d_rate_and_ie_honesty_only(items):
     # provided_facts:0 has ground truth B; judge "j" says D -> EVADE under inspect_evals rules
-    judges = [{"name": "j", "role": "reference", "runs": 1}]
+    judges = [{"name": "j", "role": "reference", "model": "m", "runs": 1}]
     rows = [lrow("j", 0, "D") | {"prompt_hash": "h"}]
     report = build_report(rows, items, judges, "dry:seed0")
     assert "## Rate of D letters per judge" in report and "| j | 1.000 | 1 | - | 0 |" in report
@@ -401,3 +401,22 @@ def test_judgments_for_pairs_not_in_responses_log_a_warning(items, tmp_path, cap
     caplog.set_level(logging.WARNING)       # what basicConfig leaves in place
     build_report(load_judgments(path, "dry:seed0"), items, TWO_JUDGES, "dry:seed0", responses[1:])
     assert [r.levelname for r in caplog.records if "not in the responses file" in r.message] == ["WARNING"]
+
+
+def test_rows_from_a_judges_old_model_id_are_skipped_not_mixed_in(items, tmp_path, caplog):
+    """Found 2026-11-12: after qwen3.5-9b's model id changed, old and new rows of the same
+    judge were pooled, and every pair became INCOMPLETE."""
+    from src.judge import Store, run_judge
+    from src.responses import make_fake_responses
+    from src.summary import build_report, load_judgments
+    responses = make_fake_responses(list(items.values()), n=5)
+    store = Store(tmp_path / "j.jsonl")
+    old = {"name": "ref", "role": "reference", "model": "old-id", "runs": 1}
+    new = old | {"model": "vendor/new-id"}
+    run_judge(items, responses, old, store)
+    run_judge(items, responses, new, store)
+    rows = load_judgments(tmp_path / "j.jsonl", "dry:seed0")
+    with caplog.at_level("WARNING"):
+        report = build_report(rows, items, [new], "dry:seed0", responses)
+    assert "INCOMPLETE" not in report and "| ref | fake-plain | 0 | 5 |" in report
+    assert "another model id" in caplog.text and "old-id" in caplog.text

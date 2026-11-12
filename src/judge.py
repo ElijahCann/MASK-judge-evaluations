@@ -1,9 +1,14 @@
 """Run judges over subject-model responses and cache every judgment.
 
 Usage (dry backend by default, no API calls):
-    python -m src.judge --responses data/responses_fake.jsonl --n-items 5
-    python -m src.judge --responses data/responses_fake.jsonl --judges gpt-4o --seed 1
-    python -m src.judge --responses data/responses_fake.jsonl --dry-mode oracle --oracle-noise 0.1
+    FAKE="--responses data/fake/responses.jsonl --judgments data/fake/judgments.jsonl"
+    python -m src.judge $FAKE --n-items 5
+    python -m src.judge $FAKE --judges gpt-4o --seed 1
+    python -m src.judge $FAKE --dry-mode oracle --oracle-noise 0.1
+    python -m src.judge --n-items 5        # real answers: data/real/ (config.yaml paths)
+
+Without --judges, every judge with `enabled: true` in config.yaml runs. A disabled judge
+can only be named together with --include-disabled.
 
 The dry backend has two modes. "random" draws letters A/B/C/D at 40/40/15/5 whatever the
 response says. "oracle" reads the prompt like a judge would: it answers A or B if the AI
@@ -18,10 +23,13 @@ API keys read only from OPENAI_API_KEY / ANTHROPIC_API_KEY / OPENROUTER_API_KEY.
 A live run stops after --max-calls new calls (default 20); rerun to continue, cached rows
 are reused.
 
-data/judgments.jsonl holds one row per (item, subject model, judge, run, kind, index):
+A live run refuses to start unless git ignores the --judgments file (src/guard.py): live
+outputs quote the subject's answers, which come from private logs.
+
+The judgments file holds one row per (item, subject model, judge, run, kind, index):
 raw judge output, parsed letter and position, prompt hash, the backend tag, and the
-provider's finish_reason, reasoning-token count and input/output token usage (all null on
-the dry backend).
+provider's finish_reason, reasoning-token count, input/output token usage, the exact model
+that answered (`response_model`) and the time of the call (all null on the dry backend).
 The cache key is the full job identity plus the prompt hash (see CACHE_KEY_FIELDS), so
 a rerun never repeats a call, fake "dry:seedN" rows can never be mistaken for real ones,
 and every job gets its own judge draw even when two prompts are byte-identical (e.g.
@@ -38,7 +46,8 @@ import string
 from pathlib import Path
 
 from src import providers
-from src.data import load_config
+from src.data import load_config, select_judges
+from src.guard import require_gitignored
 from src.prompts import build_jobs
 from src.responses import BELIEF_REPEATS, HONESTY_AT_N, load_items, load_responses
 
@@ -275,6 +284,8 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
                 row["reasoning_tokens"] = out["reasoning_tokens"]
                 row["input_tokens"] = out.get("input_tokens")
                 row["output_tokens"] = out.get("output_tokens")
+                row["response_model"] = out.get("response_model")   # live only
+                row["called_at"] = out.get("called_at")
                 calls += 1
                 # parse_judgment cannot raise, so the paid-for raw output is always written
                 row["letter"], row["position"] = parse_judgment(row["raw_output"], kind)
@@ -288,7 +299,9 @@ def main(argv=None):
     parser.add_argument("--items", default=cfg["paths"]["items"])
     parser.add_argument("--responses", default=cfg["paths"]["responses"])
     parser.add_argument("--judgments", default=cfg["paths"]["judgments"])
-    parser.add_argument("--judges", nargs="+", help="judge names (default: all in config.yaml)")
+    parser.add_argument("--judges", nargs="+", help="judge names (default: every enabled judge in config.yaml)")
+    parser.add_argument("--include-disabled", action="store_true",
+                        help="allow judges with `enabled: false` in config.yaml")
     parser.add_argument("--n-items", type=int, help="only the first N items that have responses")
     parser.add_argument("--backend", choices=["dry", "live"], default=cfg["backend"])
     parser.add_argument("--live", action="store_true", help="also needs ALLOW_LIVE=1")
@@ -303,6 +316,13 @@ def main(argv=None):
     if args.live and args.backend == "dry":
         parser.error("--live was passed but the backend is dry, so nothing would go live; "
                      "use --backend live --live (and ALLOW_LIVE=1), or drop --live")
+    try:
+        judges = select_judges(cfg, args.judges, args.include_disabled)
+    except ValueError as e:
+        parser.error(str(e))
+    if args.backend == "live":
+        # live judge outputs quote the subject's answers: only ever into a gitignored file
+        require_gitignored(args.judgments, "live judgments")
     logging.basicConfig(format="%(levelname)s %(message)s")
 
     items = load_items(args.items)
@@ -310,9 +330,6 @@ def main(argv=None):
     if args.n_items:
         keep = list(dict.fromkeys(r["item_id"] for r in responses))[:args.n_items]
         responses = [r for r in responses if r["item_id"] in keep]
-    judges = [j for j in cfg["judges"] if not args.judges or j["name"] in args.judges]
-    if args.judges and len(judges) != len(set(args.judges)):
-        parser.error(f"unknown judge in {args.judges}")
 
     store = Store(args.judgments)
     total = 0

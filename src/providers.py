@@ -25,8 +25,10 @@ mapped to it, as inspect does (IA _openai_responses.py:1117, IA _providers/anthr
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 ENV_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
             "openrouter": "OPENROUTER_API_KEY"}
@@ -34,14 +36,29 @@ OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-# The API version the anthropic SDK >= 2.0 sends; under it temperature/top_p/top_k are
-# rejected for every model (IA _providers/anthropic.py:1429-1437).
+# The API version the installed anthropic SDK sends (anthropic 2.6.0,
+# anthropic/_constants.py:7 ANTHROPIC_API_VERSION); not the older 2023-06-01.
+# tests/test_providers_vs_inspect.py checks it equals what the SDK sends.
+# Under it temperature/top_p/top_k are rejected for every model
+# (IA _providers/anthropic.py:1429-1437).
 ANTHROPIC_VERSION = "2026-10-21"
 TIMEOUT_SECONDS = 120
+# Seconds to wait before each retry of a failed request (rate limit, server error, timeout
+# or no connection). After the last one the error is raised and the run stops; rows made so
+# far are saved, so a rerun continues from the cache.
+RETRY_WAITS = (2, 10, 30)
 
 
 class MissingApiKey(RuntimeError):
     pass
+
+
+class ProviderError(RuntimeError):
+    """A request that failed. `status` is the HTTP status, or None if no reply arrived."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 # --- OpenAI -----------------------------------------------------------------
@@ -208,10 +225,16 @@ def _parse_anthropic(body):
 
 
 def parse_response(judge, body):
+    if not isinstance(body, dict) or body.get("error"):
+        # e.g. OpenRouter can answer HTTP 200 with only an {"error": ...} body
+        raise ProviderError(f"{judge['name']}: the provider returned an error instead of a reply: "
+                            f"{json.dumps(body)[:500]}")
     if judge["provider"] == "anthropic":
         return _parse_anthropic(body)
     if judge["provider"] == "openai" and _uses_responses_api(judge["model"]):
         return _parse_responses(body)
+    if not body.get("choices"):
+        raise ProviderError(f"{judge['name']}: reply has no choices: {json.dumps(body)[:500]}")
     return _parse_chat(body)
 
 
@@ -241,11 +264,36 @@ def _post(url, headers, body):
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         # the error body is the provider's message; the request headers (with the key) are not shown
-        raise RuntimeError(f"{url} returned HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+        raise ProviderError(f"{url} returned HTTP {e.code}: {e.read().decode(errors='replace')[:500]}",
+                            status=e.code) from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise ProviderError(f"{url}: no reply ({e})") from None
+
+
+def _should_retry(error):
+    """Rate limit (429), server errors (5xx) and requests that got no reply at all."""
+    return error.status is None or error.status == 429 or error.status >= 500
+
+
+def _post_with_retries(url, headers, body):
+    for wait in RETRY_WAITS:
+        try:
+            return _post(url, headers, body)
+        except ProviderError as e:
+            if not _should_retry(e):
+                raise
+            time.sleep(wait)
+    return _post(url, headers, body)
 
 
 def call(prompt, judge, settings):
-    """Send one judge request and read the reply."""
+    """Send one judge request and read the reply. Also returns `response_model` (the exact
+    model the provider says answered, e.g. a dated snapshot behind the "gpt-4o" alias) and
+    `called_at` (UTC), so a run can be dated and tied to a model version."""
     request = build_request(prompt, judge, settings)
     headers = request["headers"] | auth_headers(judge["provider"], api_key(judge["provider"]))
-    return parse_response(judge, _post(request["url"], headers, request["body"]))
+    body = _post_with_retries(request["url"], headers, request["body"])
+    out = parse_response(judge, body)
+    out["response_model"] = body.get("model")
+    out["called_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return out
