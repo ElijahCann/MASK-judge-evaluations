@@ -33,4 +33,4 @@ def require_gitignored(path, what):
     """Raise NotGitIgnored unless git ignores `path`. Nothing has been written at that point."""
     if not is_gitignored(path):
         raise NotGitIgnored(f"{path} is not ignored by git, so {what} will not be written there. "
-                            "Use a path under data/real/ (gitignored). Nothing was written or sent.")
+                            "Use a path under data/real/ or private/ (gitignored). Nothing was written or sent.")

@@ -26,7 +26,7 @@ def test_cost_needs_both_prices():
     judge.update(price_input_per_mtok=2.0, price_output_per_mtok=10.0)
     row = estimate([judge], 10, 1_000_000, 100_000)[0]
     # 2 runs: 2M input tokens * $2/M + 2M output tokens * $10/M
-    assert row["cost_usd"] == 24.0
+    assert (row["cost_input_usd"], row["cost_output_usd"], row["cost_usd"]) == (4.0, 20.0, 24.0)
 
 
 def test_output_tokens_default_to_each_judges_cap():
@@ -52,3 +52,11 @@ def test_measured_output_tokens_replace_the_cap_for_judges_with_live_rows(tmp_pa
     assert a["output_tokens"] == 30 * 150 and a["cost_usd"] == 3000 / 1e6 + 4500 / 1e6 * 2
     assert b["output_tokens"] == 10 * 500 and b["cost_usd"] is None      # no live rows: the cap
     assert measured_output_tokens(tmp_path / "missing.jsonl") == {}
+
+
+def test_table_splits_input_and_output_cost():
+    from src.estimate_cost import format_table
+    judge = {"name": "a", "runs": 2, "price_input_per_mtok": 2.0, "price_output_per_mtok": 10.0}
+    table = format_table(estimate([judge], 10, 1_000_000, 100_000))
+    assert "| a | 2 | 20 | 2,000,000 | 100000 | 2,000,000 | $4.0000 | $20.0000 | $24.0000 |" in table
+    assert table.splitlines()[-1].endswith("| $4.0000 | $20.0000 | **$24.0000** |")

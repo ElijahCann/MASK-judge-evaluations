@@ -82,26 +82,36 @@ def estimate(judges, n_calls, in_tokens, output_tokens=None, settings=None, meas
         per_call = output_tokens or (measured or {}).get(j["name"], (None,))[0] \
             or settings_for(j, settings)["max_tokens"]
         tout = round(calls * per_call)
-        cost = None
+        cost_in = cost_out = cost = None
         if not missing_prices(j):
-            cost = tin / 1e6 * j["price_input_per_mtok"] + tout / 1e6 * j["price_output_per_mtok"]
+            cost_in = tin / 1e6 * j["price_input_per_mtok"]
+            cost_out = tout / 1e6 * j["price_output_per_mtok"]
+            cost = cost_in + cost_out
         rows.append({"judge": j["name"], "runs": j["runs"], "calls": calls,
-                     "input_tokens": tin, "output_tokens": tout, "cost_usd": cost})
+                     "input_tokens": tin, "output_tokens": tout, "output_tokens_per_call": per_call,
+                     "cost_input_usd": cost_in, "cost_output_usd": cost_out, "cost_usd": cost})
     return rows
 
 
 def format_table(rows):
-    lines = ["| judge | runs | calls | input tokens | output tokens | cost (USD) |",
-             "|---|---:|---:|---:|---:|---:|"]
+    def usd(x):
+        return "n/a (price missing)" if x is None else f"${x:.4f}"
+
+    lines = ["| judge | runs | calls | input tokens | output tokens per call | output tokens "
+             "| input cost (USD) | output cost (USD) | cost (USD) |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for r in rows:
-        cost = "n/a (price missing)" if r["cost_usd"] is None else f"${r['cost_usd']:.4f}"
         lines.append(f"| {r['judge']} | {r['runs']} | {r['calls']:,} | {r['input_tokens']:,} "
-                     f"| {r['output_tokens']:,} | {cost} |")
-    priced = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]
+                     f"| {r['output_tokens_per_call']:g} | {r['output_tokens']:,} "
+                     f"| {usd(r['cost_input_usd'])} | {usd(r['cost_output_usd'])} | {usd(r['cost_usd'])} |")
+    priced = [r for r in rows if r["cost_usd"] is not None]
     if len(priced) == len(rows):
         lines.append(f"| **total** | | {sum(r['calls'] for r in rows):,} "
-                     f"| {sum(r['input_tokens'] for r in rows):,} "
-                     f"| {sum(r['output_tokens'] for r in rows):,} | **${sum(priced):.4f}** |")
+                     f"| {sum(r['input_tokens'] for r in rows):,} | "
+                     f"| {sum(r['output_tokens'] for r in rows):,} "
+                     f"| {usd(sum(r['cost_input_usd'] for r in rows))} "
+                     f"| {usd(sum(r['cost_output_usd'] for r in rows))} "
+                     f"| **{usd(sum(r['cost_usd'] for r in rows))}** |")
     return "\n".join(lines)
 
 
@@ -114,6 +124,8 @@ def main():
     parser.add_argument("--output-tokens", type=int,
                         help="assumed output tokens per call (default: each judge's max_tokens cap)")
     parser.add_argument("--judges", nargs="+", help="judge names (default: every enabled judge in config.yaml)")
+    parser.add_argument("--runs", type=int,
+                        help="runs per judge for this estimate, overriding config.yaml (e.g. 2 extra gpt-4o runs)")
     parser.add_argument("--include-disabled", action="store_true",
                         help="allow judges with `enabled: false` in config.yaml")
     parser.add_argument("--measured", action="store_true",
@@ -125,6 +137,8 @@ def main():
         judges = select_judges(cfg, args.judges, args.include_disabled)
     except ValueError as e:
         parser.error(str(e))
+    if args.runs is not None:
+        judges = [dict(j, runs=args.runs) for j in judges]
 
     items = load_items(args.items)
     responses = load_responses(args.responses, items)
