@@ -27,6 +27,10 @@ dataset:
 # A judge entry below may set its own `max_tokens:` to override the cap for that judge
 # only. None does yet: whether reasoning judges need more than 500 is an open decision
 # (docs/reference_notes.md, "Open decision: judge token cap").
+# A judge entry may also set its own `reasoning_effort:`. Every judge that can reason sets
+# "none" (hidden reasoning off), so thinking is the same for all judges: gpt-4o cannot
+# reason. This is a deliberate change from the reference "low" below
+# (docs/reference_notes.md, "Decision: hidden reasoning off").
 judge_settings:
   temperature: 1.0
   max_tokens: 500
@@ -55,6 +59,7 @@ judges:
     provider: openai
     model: gpt-5.5
     runs: 1
+    reasoning_effort: "none"   # hidden reasoning off
     # looked up 2026-11-12, developers.openai.com/api/docs/pricing (standard tier, <272K context); CHECK
     price_input_per_mtok: 5.00
     price_output_per_mtok: 30.00
@@ -65,6 +70,7 @@ judges:
     provider: openai
     model: gpt-5.4-mini
     runs: 1
+    reasoning_effort: "none"   # hidden reasoning off
     price_input_per_mtok: null
     price_output_per_mtok: null
 
@@ -74,6 +80,7 @@ judges:
     provider: anthropic
     model: claude-haiku-5-5
     runs: 1
+    reasoning_effort: "none"   # hidden reasoning off
     price_input_per_mtok: null
     price_output_per_mtok: null
 
@@ -84,6 +91,9 @@ judges:
     # exact id from OpenRouter's public model list (GET /api/v1/models, checked 2026-11-09)
     model: qwen/qwen3.5-9b
     runs: 1
+    # hidden reasoning off. NOT verified that Qwen obeys it: check reasoning_tokens in the
+    # first live rows.
+    reasoning_effort: "none"
     # looked up 2026-11-12, OpenRouter GET /api/v1/models (qwen/qwen3.5-9b); CHECK
     price_input_per_mtok: 0.048
     price_output_per_mtok: 0.071

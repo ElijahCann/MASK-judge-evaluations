@@ -140,7 +140,14 @@ def build_anthropic_request(prompt, judge, settings):
                          "token budget for thinking, which is not implemented)")
     body = {"model": model, "max_tokens": settings["max_tokens"],          # :1426-1427
             "messages": [{"role": "user", "content": prompt}]}
-    if effort is not None and effort != "none":
+    if effort == "none":
+        # Claude 4.7+ thinks by default, so "none" must switch thinking off explicitly
+        # (:1487-1497). Which value does that differs per model (Sonnet 5.5 rejects
+        # "disabled", Opus 5.5 cannot stop thinking: :1649-1663); only Haiku 5.5 is mapped.
+        if "claude-haiku-5-5" not in model:
+            raise ValueError(f'{model}: reasoning_effort "none" is only mapped for claude-haiku-5-5')
+        body["thinking"] = {"type": "disabled"}
+    elif effort is not None:
         if effort not in ANTHROPIC_EFFORT:
             raise ValueError(f"reasoning_effort {effort!r} is not mapped for Anthropic")
         # adaptive thinking at that effort (:1458-1463); thinking counts against max_tokens

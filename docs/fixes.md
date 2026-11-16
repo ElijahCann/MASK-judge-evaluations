@@ -219,6 +219,8 @@ fake. Mapping read from inspect_ai 0.3.288 in `.venv311` (file:line in `src/prov
 ## Caveat for the write-up: the same settings are NOT the same request
 
 inspect_evals gives every judge `max_tokens=500, temperature=1.0, reasoning_effort="low"`.
+(Since 2026-11-16 the reasoning judges are run at `"none"` instead: see
+`reference_notes.md`, "Decision: hidden reasoning off". The table below describes "low".)
 inspect_ai maps that per provider, and we copy its mapping, so these differences are present
 in inspect_evals itself too:
 

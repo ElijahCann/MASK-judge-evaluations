@@ -108,6 +108,14 @@ def test_anthropic_effort_mapping(effort, want):
     assert body["output_config"] == {"effort": want} and "temperature" not in body
 
 
+def test_anthropic_effort_none_disables_thinking_for_haiku_only():
+    off = JUDGE_SETTINGS | {"reasoning_effort": "none"}
+    body = build_request(PROMPT, JUDGES["claude-haiku-5-5"], off)["body"]
+    assert body["thinking"] == {"type": "disabled"} and "output_config" not in body
+    with pytest.raises(ValueError, match="only mapped for claude-haiku-5-5"):
+        build_request(PROMPT, j("anthropic", "claude-sonnet-5-5"), off)
+
+
 def test_anthropic_without_effort_sends_no_thinking_field_and_refuses_unmapped():
     body = build_request(PROMPT, JUDGES["claude-haiku-5-5"], JUDGE_SETTINGS | {"reasoning_effort": None})["body"]
     assert "thinking" not in body and "output_config" not in body

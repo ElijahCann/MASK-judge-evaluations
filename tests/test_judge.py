@@ -263,6 +263,32 @@ def test_max_tokens_can_be_overridden_per_judge_only(items, responses, judge, tm
     assert {json.loads(line)["max_tokens"] for line in path.read_text().splitlines()} == {4000}
 
 
+def test_reasoning_effort_can_be_overridden_per_judge(items, responses, judge, tmp_path):
+    from src.judge import settings_for
+    off = judge | {"reasoning_effort": "none"}
+    assert settings_for(off) == {"temperature": 1.0, "max_tokens": 500, "reasoning_effort": "none"}
+    path = tmp_path / "j.jsonl"
+    run_judge(items, responses, off, Store(path))
+    assert {json.loads(line)["reasoning_effort"] for line in path.read_text().splitlines()} == {"none"}
+
+
+def test_every_config_judge_that_can_reason_has_reasoning_off():
+    from src.data import load_config
+    from src.judge import settings_for
+    from src.providers import build_request
+    cfg = load_config()
+    for j in cfg["judges"]:
+        body = build_request("p", j, settings_for(j, cfg["judge_settings"]))["body"]
+        if j["name"] == "gpt-4o":                      # Chat Completions: no reasoning to turn off
+            assert "reasoning" not in body
+        elif j["provider"] == "anthropic":
+            assert body["thinking"] == {"type": "disabled"}
+        else:
+            assert body["reasoning"] == {"effort": "none"}
+        if j["provider"] != "anthropic":               # Claude never gets a temperature
+            assert body["temperature"] == 1.0          # sent again now that reasoning is off
+
+
 def test_no_config_judge_overrides_max_tokens_yet():
     from src.data import load_config
     assert all("max_tokens" not in j for j in load_config()["judges"])

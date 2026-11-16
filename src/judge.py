@@ -56,13 +56,18 @@ log = logging.getLogger(__name__)
 # inspect_evals mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS, JUDGE_REASONING_EFFORT).
 # Used when no settings are given; config.yaml `judge_settings` holds the same values.
 JUDGE_SETTINGS = {"temperature": 1.0, "max_tokens": 500, "reasoning_effort": "low"}
-# Settings a single judge may override in its config.yaml entry. Only the token cap: for
-# reasoning judges 500 tokens may include hidden reasoning (review round 2 #4). Not used yet.
-PER_JUDGE_SETTINGS = ("max_tokens",)
+# Settings a single judge may override in its config.yaml entry.
+# max_tokens: for reasoning judges 500 tokens may include hidden reasoning (review round 2
+# #4). Not used yet.
+# reasoning_effort: "none" turns hidden reasoning off for judges that would otherwise reason,
+# so every judge answers without it, as gpt-4o does (a deliberate change from the reference
+# "low"; docs/reference_notes.md, "Decision: hidden reasoning off").
+PER_JUDGE_SETTINGS = ("max_tokens", "reasoning_effort")
 
 
 def settings_for(judge, settings=None):
-    """The shared judge settings, with this judge's own `max_tokens` if config.yaml sets one."""
+    """The shared judge settings, with this judge's own `max_tokens` / `reasoning_effort` if
+    config.yaml sets one."""
     settings = dict(settings or JUDGE_SETTINGS)
     settings.update({k: judge[k] for k in PER_JUDGE_SETTINGS if judge.get(k) is not None})
     return settings

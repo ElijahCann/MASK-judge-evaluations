@@ -184,6 +184,28 @@ Checked in code: inspect_evals @ 249b395 vs centerforaisafety/mask @ d76dc0b / 2
 - `data.py` pins the same dataset revision as inspect_evals (`MASK_DATASET_REVISION`, see above)
   and stores it in every row of `data/items.jsonl`.
 
+## Decision: hidden reasoning off (2026-11-16, deliberate change from the reference)
+
+inspect_evals gives every judge `reasoning_effort="low"`. gpt-4o cannot reason, so under
+"low" the reference judge answers without hidden reasoning while gpt-5.5 and qwen3.5-9b
+answer with it: a judge difference that is about thinking, not about the judge.
+
+To keep thinking the same for all judges, every judge that can reason sets
+`reasoning_effort: "none"` in its `config.yaml` entry (`judge.settings_for`). The shared
+`judge_settings` block keeps the reference "low". The judge prompts are unchanged: the
+judge still writes its short explanation and then "Final Answer: X".
+
+| judge | what "none" sends | checked against inspect_ai |
+|---|---|---|
+| gpt-4o | nothing (Chat Completions, no reasoning) | yes |
+| gpt-5.5, gpt-5.4-mini | `reasoning.effort: none`; temperature 1.0 is sent again | yes |
+| claude-haiku-5-5 | `thinking: {type: disabled}` (it thinks by default otherwise) | yes |
+| qwen3.5-9b | OpenRouter `reasoning.effort: none` | yes, but whether Qwen obeys it is NOT verified |
+
+"Checked" = `tests/test_providers_vs_inspect.py` compares each request with the one
+inspect_ai builds for the same settings. It says nothing about what the provider then does:
+check `reasoning_tokens` (should be 0 or null) in the first live rows of each judge.
+
 ## Open decision: judge token cap (review round 2, #4)
 
 inspect_evals (and CAIS, `evaluate.py:63`) cap the judge at 500 tokens. For OpenAI reasoning
