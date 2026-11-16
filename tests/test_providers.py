@@ -33,7 +33,7 @@ def test_config_settings_are_the_inspect_defaults():
 EXPECTED = {
     # Chat Completions; reasoning_effort dropped for a pre-5 GPT
     "gpt-4o": ("https://api.openai.com/v1/chat/completions", {}, {
-        "model": "gpt-4o", "messages": [{"role": "user", "content": PROMPT}],
+        "model": "gpt-4o-2024-08-06", "messages": [{"role": "user", "content": PROMPT}],
         "max_tokens": 500, "temperature": 1.0}),
     # Responses API; temperature dropped because reasoning is on at effort "low"
     "gpt-5.5": ("https://api.openai.com/v1/responses", {}, {
@@ -350,7 +350,7 @@ def test_call_records_the_answering_model_and_the_time(monkeypatch):
 # --- Requesty (fake network) ----------------------------------------------------
 
 REQUESTY_EXPECTED = {
-    "gpt-4o": ("https://router.requesty.ai/v1/chat/completions", "openai/gpt-4o"),
+    "gpt-4o": ("https://router.requesty.ai/v1/chat/completions", "openai/gpt-4o-2024-08-06"),
     "gpt-5.5": ("https://router.requesty.ai/v1/responses", "openai-responses/gpt-5.5"),
     "qwen3.5-9b": ("https://router.requesty.ai/v1/chat/completions", "runware/qwen3.5-9b"),
 }
@@ -397,7 +397,7 @@ def test_requesty_call_uses_its_key_and_records_route_and_cost(monkeypatch):
     out = providers.call(PROMPT, JUDGES["gpt-4o"], JUDGE_SETTINGS)
     assert sent[0]["url"] == "https://router.requesty.ai/v1/chat/completions"
     assert sent[0]["headers"]["Authorization"] == "Bearer sk-REQUESTY"
-    assert out["route"] == "requesty:openai/gpt-4o" and out["cost_usd"] == 0.0001
+    assert out["route"] == "requesty:openai/gpt-4o-2024-08-06" and out["cost_usd"] == 0.0001
 
 
 def test_direct_call_has_no_route(monkeypatch):
@@ -414,7 +414,7 @@ def test_live_rows_record_route_and_cost(items, tmp_path, monkeypatch):
     args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "2")
     with pytest.raises(SystemExit):
         judge_main(args)
-    assert all(r["route"] == "requesty:openai/gpt-4o" and "cost_usd" in r for r in rows(tmp_path))
+    assert all(r["route"] == "requesty:openai/gpt-4o-2024-08-06" and "cost_usd" in r for r in rows(tmp_path))
 
 
 def test_runs_option_limits_runs_and_a_later_run_adds_the_rest(items, tmp_path, monkeypatch):

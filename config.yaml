@@ -47,10 +47,13 @@ judges:
     enabled: true
     role: reference
     provider: openai
-    model: gpt-4o
+    # Pinned to the dated version Ignacio's logged run answered with (the model names in
+    # logs/07-llama31-8b/*.eval, checked 2026-11-16). The bare "gpt-4o" alias answered in a
+    # different style through Requesty in the live pilot (docs/reference_notes.md).
+    model: gpt-4o-2024-08-06
     runs: 3            # repeated to measure the reference judge's own noise
     gateway: requesty               # live calls go through Requesty (src/providers.py)
-    gateway_model: openai/gpt-4o    # Requesty GET /v1/models, checked 2026-11-16
+    gateway_model: openai/gpt-4o-2024-08-06    # Requesty GET /v1/models, checked 2026-11-16
     # looked up 2026-11-12, developers.openai.com/api/docs/pricing (standard tier); CHECK before relying on it
     # Requesty lists the same price (GET /v1/models, 2026-11-16)
     price_input_per_mtok: 2.50

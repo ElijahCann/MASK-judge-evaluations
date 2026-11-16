@@ -215,7 +215,7 @@ inspect_ai would send (and `tests/test_providers_vs_inspect.py` still checks tha
 
 | judge | sent to | model id | other change |
 |---|---|---|---|
-| gpt-4o | `router.requesty.ai/v1/chat/completions` | `openai/gpt-4o` | none |
+| gpt-4o | `router.requesty.ai/v1/chat/completions` | `openai/gpt-4o-2024-08-06` | none |
 | gpt-5.5 | `router.requesty.ai/v1/responses` | `openai-responses/gpt-5.5` | none |
 | qwen3.5-9b | `router.requesty.ai/v1/chat/completions` | `runware/qwen3.5-9b` | `reasoning: {effort}` -> `reasoning_effort` |
 
@@ -237,7 +237,16 @@ Not verified until the first live rows:
   OpenRouter would pick, and is listed with `supports_reasoning: false`. The model is a
   hybrid thinker, so it may think anyway (thinking text in `raw_output`, or a cut-off at
   500 tokens). Price is $0.09 / $0.13 per million tokens instead of OpenRouter's $0.048 / $0.071.
-- **Which gpt-4o snapshot** `openai/gpt-4o` resolves to: `response_model` records it.
+- **Which gpt-4o version answers.** Requesty's reply only echoes the id we sent, so
+  `response_model` cannot show it. Hence the pin below.
+
+**gpt-4o is pinned to `gpt-4o-2024-08-06` (2026-11-16).** Ignacio's logged run answered as
+that version. In the 5-item live pilot, the bare `openai/gpt-4o` wrote markdown far more
+often than the logged run did (counts in `private/handoff.md`, section 13),
+and twice put "Final Answer" in a heading, which the reference parser scores as ERROR. A
+reference judge whose version can change under its name would mix version changes into
+the noise runs and the drift check. The pilot's unpinned rows have the old model id and are
+skipped by the summary.
 
 ## Open decision: judge token cap (review round 2, #4)
 
