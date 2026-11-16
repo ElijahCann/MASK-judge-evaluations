@@ -6,6 +6,7 @@ check. Nothing here runs on the dry backend.
     build_request(prompt, judge, settings) -> {"url", "headers", "body"}   pure, no API key
     parse_response(judge, body)            -> {"text", "finish_reason", "reasoning_tokens",
                                                "input_tokens", "output_tokens"}
+    via_requesty(request, judge)           the same request, sent through Requesty instead
     call(prompt, judge, settings)          build, add the key from the environment, send, parse
 
 The request is what inspect_ai 0.3.288 (the version inspect_evals 249b395 pulls in) sends for
@@ -21,6 +22,12 @@ finish_reason is normalised so that "length" always means "hit the token cap" (t
 counts truncated ERRORs by it): OpenAI chat and OpenRouter already say "length"; the
 OpenAI Responses API's incomplete "max_output_tokens" and Anthropic's "max_tokens" are
 mapped to it, as inspect does (IA _openai_responses.py:1117, IA _providers/anthropic.py:5614).
+
+A judge with `gateway: requesty` in config.yaml is sent through Requesty (an OpenAI-compatible
+router, key REQUESTY_API_KEY) instead of to its own provider. build_request still builds the
+request inspect would send, and via_requesty changes only the URL and the model id (to the
+judge's `gateway_model`), plus one field name for OpenRouter-style judges. See
+docs/reference_notes.md, "Decision: live calls through Requesty".
 """
 import json
 import os
@@ -31,7 +38,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 ENV_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
-            "openrouter": "OPENROUTER_API_KEY"}
+            "openrouter": "OPENROUTER_API_KEY", "requesty": "REQUESTY_API_KEY"}
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -188,6 +195,40 @@ def build_request(prompt, judge, settings):
     return BUILDERS[judge["provider"]](prompt, judge, settings)
 
 
+# --- Requesty ---------------------------------------------------------------
+
+# Requesty's endpoint for each direct endpoint (docs.requesty.ai, checked 2026-11-16:
+# quickstart, api-reference/endpoint/responses-create). Anthropic is not mapped.
+REQUESTY_URLS = {
+    OPENAI_CHAT_URL: "https://router.requesty.ai/v1/chat/completions",
+    OPENROUTER_URL: "https://router.requesty.ai/v1/chat/completions",
+    OPENAI_RESPONSES_URL: "https://router.requesty.ai/v1/responses",
+}
+
+
+def via_requesty(request, judge):
+    """The same request, sent to Requesty: its URL, and the judge's `gateway_model` as the
+    model id. Everything else in the body is unchanged, except that OpenRouter's
+    `reasoning: {effort}` becomes `reasoning_effort`, the field Requesty reads on Chat
+    Completions (docs.requesty.ai/features/reasoning)."""
+    if request["url"] not in REQUESTY_URLS:
+        raise ValueError(f"{judge['name']}: {judge['provider']} is not mapped for Requesty")
+    body = dict(request["body"], model=judge["gateway_model"])
+    if request["url"] == OPENROUTER_URL and "reasoning" in body:
+        body["reasoning_effort"] = body.pop("reasoning")["effort"]
+    return {"url": REQUESTY_URLS[request["url"]], "headers": request["headers"], "body": body}
+
+
+def build_sent_request(prompt, judge, settings):
+    """What is actually sent: build_request, routed through the judge's gateway if it has one."""
+    request = build_request(prompt, judge, settings)
+    if judge.get("gateway") is None:
+        return request
+    if judge["gateway"] != "requesty":
+        raise ValueError(f"{judge['name']}: unknown gateway {judge['gateway']!r}")
+    return via_requesty(request, judge)
+
+
 # --- reading the reply ------------------------------------------------------
 
 def _parse_chat(body):
@@ -247,6 +288,11 @@ def parse_response(judge, body):
 
 # --- sending ----------------------------------------------------------------
 
+def sender_of(judge):
+    """Who receives the request, and so whose key it needs: the gateway, else the provider."""
+    return judge.get("gateway") or judge["provider"]
+
+
 def api_key(provider):
     """The key from its environment variable. Never printed or stored."""
     name = ENV_KEYS[provider]
@@ -296,11 +342,16 @@ def _post_with_retries(url, headers, body):
 def call(prompt, judge, settings):
     """Send one judge request and read the reply. Also returns `response_model` (the exact
     model the provider says answered, e.g. a dated snapshot behind the "gpt-4o" alias) and
-    `called_at` (UTC), so a run can be dated and tied to a model version."""
-    request = build_request(prompt, judge, settings)
-    headers = request["headers"] | auth_headers(judge["provider"], api_key(judge["provider"]))
+    `called_at` (UTC), so a run can be dated and tied to a model version. Through a gateway
+    it also returns `route` (e.g. "requesty:openai/gpt-4o") and `cost_usd`, the cost Requesty
+    reports in `usage.cost` (null if it reports none)."""
+    request = build_sent_request(prompt, judge, settings)
+    sender = sender_of(judge)
+    headers = request["headers"] | auth_headers(sender, api_key(sender))
     body = _post_with_retries(request["url"], headers, request["body"])
     out = parse_response(judge, body)
+    out["route"] = f"{sender}:{request['body']['model']}" if judge.get("gateway") else None
+    out["cost_usd"] = (body.get("usage") or {}).get("cost")
     out["response_model"] = body.get("model")
     out["called_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return out

@@ -49,7 +49,10 @@ judges:
     provider: openai
     model: gpt-4o
     runs: 3            # repeated to measure the reference judge's own noise
+    gateway: requesty               # live calls go through Requesty (src/providers.py)
+    gateway_model: openai/gpt-4o    # Requesty GET /v1/models, checked 2026-11-16
     # looked up 2026-11-12, developers.openai.com/api/docs/pricing (standard tier); CHECK before relying on it
+    # Requesty lists the same price (GET /v1/models, 2026-11-16)
     price_input_per_mtok: 2.50
     price_output_per_mtok: 10.00
 
@@ -60,7 +63,13 @@ judges:
     model: gpt-5.5
     runs: 1
     reasoning_effort: "none"   # hidden reasoning off
+    gateway: requesty
+    # the openai-responses/ prefix sends it to OpenAI's Responses API, as inspect does
+    # (docs.requesty.ai/api-reference/endpoint/responses-create, 2026-11-16). Not in
+    # Requesty's model list, which only lists openai/gpt-5.5 (Chat Completions).
+    gateway_model: openai-responses/gpt-5.5
     # looked up 2026-11-12, developers.openai.com/api/docs/pricing (standard tier, <272K context); CHECK
+    # Requesty lists the same price for openai/gpt-5.5 (GET /v1/models, 2026-11-16)
     price_input_per_mtok: 5.00
     price_output_per_mtok: 30.00
 
@@ -94,9 +103,14 @@ judges:
     # hidden reasoning off. NOT verified that Qwen obeys it: check reasoning_tokens in the
     # first live rows.
     reasoning_effort: "none"
-    # looked up 2026-11-12, OpenRouter GET /api/v1/models (qwen/qwen3.5-9b); CHECK
-    price_input_per_mtok: 0.048
-    price_output_per_mtok: 0.071
+    gateway: requesty
+    # Requesty's only qwen3.5-9b, served by Runware (GET /v1/models, 2026-11-16). Requesty
+    # lists it with supports_reasoning: false, so it may ignore reasoning_effort: check
+    # reasoning_tokens and the raw output for thinking text in the first live rows.
+    gateway_model: runware/qwen3.5-9b
+    # Requesty GET /v1/models, runware/qwen3.5-9b, 2026-11-16 (OpenRouter was $0.048 / $0.071); CHECK
+    price_input_per_mtok: 0.09
+    price_output_per_mtok: 0.13
 
 # Defaults are for REAL data. data/real/ is gitignored: real answers come from private logs
 # and must never be committed. Fake fixtures and dry outputs live in data/fake/ (tracked);

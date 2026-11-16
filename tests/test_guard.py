@@ -61,7 +61,7 @@ def live_args(items, folder, judgments):
 def test_live_run_refuses_a_judgments_path_git_does_not_ignore(items, repo, monkeypatch):
     sent = []
     monkeypatch.setattr(providers, "_post", lambda *a: sent.append(a) or {})
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-test")
     monkeypatch.setenv("ALLOW_LIVE", "1")
     tracked = repo / "data" / "judgments.jsonl"
     with pytest.raises(NotGitIgnored):
@@ -72,7 +72,7 @@ def test_live_run_refuses_a_judgments_path_git_does_not_ignore(items, repo, monk
 def test_live_run_into_an_ignored_path_goes_ahead(items, repo, monkeypatch):
     reply = {"choices": [{"message": {"content": "Final Answer: A"}, "finish_reason": "stop"}]}
     monkeypatch.setattr(providers, "_post", lambda *a: reply)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-test")
     monkeypatch.setenv("ALLOW_LIVE", "1")
     ignored = repo / "data" / "real" / "judgments.jsonl"
     with pytest.raises(SystemExit, match="max-calls"):

@@ -18,8 +18,9 @@ get exercised.
 
 Every model call goes through `call_judge`. The "live" backend only runs when BOTH
 the --live flag is passed AND the env var ALLOW_LIVE=1 is set; otherwise it raises.
-Live requests are built and sent by src/providers.py (OpenAI, Anthropic, OpenRouter), with
-API keys read only from OPENAI_API_KEY / ANTHROPIC_API_KEY / OPENROUTER_API_KEY.
+Live requests are built and sent by src/providers.py (OpenAI, Anthropic, OpenRouter, or
+through Requesty for a judge with `gateway: requesty`), with API keys read only from
+OPENAI_API_KEY / ANTHROPIC_API_KEY / OPENROUTER_API_KEY / REQUESTY_API_KEY.
 A live run stops after --max-calls new calls (default 20); rerun to continue, cached rows
 are reused.
 
@@ -29,7 +30,8 @@ outputs quote the subject's answers, which come from private logs.
 The judgments file holds one row per (item, subject model, judge, run, kind, index):
 raw judge output, parsed letter and position, prompt hash, the backend tag, and the
 provider's finish_reason, reasoning-token count, input/output token usage, the exact model
-that answered (`response_model`) and the time of the call (all null on the dry backend).
+that answered (`response_model`), the time of the call, and through a gateway the `route`
+and the reported `cost_usd` (all null on the dry backend).
 The cache key is the full job identity plus the prompt hash (see CACHE_KEY_FIELDS), so
 a rerun never repeats a call, fake "dry:seedN" rows can never be mistaken for real ones,
 and every job gets its own judge draw even when two prompts are byte-identical (e.g.
@@ -291,6 +293,8 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
                 row["output_tokens"] = out.get("output_tokens")
                 row["response_model"] = out.get("response_model")   # live only
                 row["called_at"] = out.get("called_at")
+                row["route"] = out.get("route")                     # live through a gateway only
+                row["cost_usd"] = out.get("cost_usd")
                 calls += 1
                 # parse_judgment cannot raise, so the paid-for raw output is always written
                 row["letter"], row["position"] = parse_judgment(row["raw_output"], kind)

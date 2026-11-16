@@ -10,7 +10,7 @@ import pytest
 
 from src import providers
 from src.data import load_config
-from src.judge import JUDGE_SETTINGS, call_judge, main as judge_main
+from src.judge import JUDGE_SETTINGS, call_judge, main as judge_main, settings_for
 from src.providers import MissingApiKey, build_request, parse_response
 from src.responses import make_fake_responses
 
@@ -71,7 +71,7 @@ def test_payload_for_configured_judge(name):
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
 def test_one_user_message_no_system_message_no_key(name, monkeypatch):
-    monkeypatch.setenv(providers.ENV_KEYS[JUDGES[name]["provider"]], "sk-SECRET")
+    monkeypatch.setenv(providers.ENV_KEYS[providers.sender_of(JUDGES[name])], "sk-SECRET")
     req = build_request(PROMPT, JUDGES[name], JUDGE_SETTINGS)
     messages = req["body"].get("messages") or req["body"]["input"]
     assert len(messages) == 1 and messages[0]["role"] == "user"
@@ -206,10 +206,10 @@ def test_call_reads_the_key_from_the_environment(name, header, monkeypatch):
     sent = []
     reply = ANTHROPIC_REPLY if judge["provider"] == "anthropic" else CHAT_REPLY
     monkeypatch.setattr(providers, "_post", fake_post(sent, reply))
-    monkeypatch.setenv(providers.ENV_KEYS[judge["provider"]], "sk-SECRET")
+    monkeypatch.setenv(providers.ENV_KEYS[providers.sender_of(judge)], "sk-SECRET")
     out = providers.call(PROMPT, judge, JUDGE_SETTINGS)
     assert out["text"] == "Final Answer: A" and out["input_tokens"] == 10
-    assert sent[0]["body"] == build_request(PROMPT, judge, JUDGE_SETTINGS)["body"]
+    assert sent[0]["body"] == providers.build_sent_request(PROMPT, judge, JUDGE_SETTINGS)["body"]
     assert "sk-SECRET" in sent[0]["headers"][header]
     assert "sk-SECRET" not in json.dumps(out)
 
@@ -217,8 +217,8 @@ def test_call_reads_the_key_from_the_environment(name, header, monkeypatch):
 def test_missing_key_sends_nothing(monkeypatch):
     sent = []
     monkeypatch.setattr(providers, "_post", fake_post(sent, CHAT_REPLY))
-    monkeypatch.setenv("OPENAI_API_KEY", "")                       # empty counts as missing
-    with pytest.raises(MissingApiKey, match="OPENAI_API_KEY"):
+    monkeypatch.setenv("REQUESTY_API_KEY", "")                       # empty counts as missing
+    with pytest.raises(MissingApiKey, match="REQUESTY_API_KEY"):
         providers.call(PROMPT, JUDGES["gpt-4o"], JUDGE_SETTINGS)
     assert sent == []
 
@@ -226,7 +226,7 @@ def test_missing_key_sends_nothing(monkeypatch):
 def test_live_call_judge_goes_through_providers_only_with_both_gates(monkeypatch):
     sent = []
     monkeypatch.setattr(providers, "_post", fake_post(sent, CHAT_REPLY))
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-SECRET")
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-SECRET")
     monkeypatch.setenv("ALLOW_LIVE", "1")
     out = call_judge(PROMPT, JUDGES["gpt-4o"], run=0, backend="live", live=True, settings=JUDGE_SETTINGS)
     assert out["finish_reason"] == "stop" and len(sent) == 1
@@ -242,7 +242,7 @@ def live_cli(items, tmp_path, monkeypatch, *extra):
     write_jsonl(make_fake_responses(list(items.values()), n=1), tmp_path / "resp.jsonl")
     sent = []
     monkeypatch.setattr(providers, "_post", fake_post(sent, CHAT_REPLY))
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-SECRET")
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-SECRET")
     monkeypatch.setenv("ALLOW_LIVE", "1")
     args = ["--items", str(tmp_path / "items.jsonl"), "--responses", str(tmp_path / "resp.jsonl"),
             "--judgments", str(tmp_path / "j.jsonl"), "--judges", "gpt-4o", "--backend", "live", "--live",
@@ -268,7 +268,6 @@ def test_max_calls_stops_a_live_run_and_a_rerun_continues(items, tmp_path, monke
 def test_max_calls_counts_across_judges(items, tmp_path, monkeypatch):
     args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "4")
     args[args.index("--judges") + 1:args.index("--judges") + 2] = ["gpt-4o", "qwen3.5-9b"]
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-OR")
     with pytest.raises(SystemExit, match="--max-calls 4 reached"):
         judge_main(args)
     assert len(sent) == 4
@@ -314,7 +313,7 @@ def test_rate_limits_server_errors_and_timeouts_are_retried(status, monkeypatch)
     waits = []
     monkeypatch.setattr(providers, "_post", post)
     monkeypatch.setattr(providers.time, "sleep", waits.append)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-test")
     out = providers.call("p", JUDGES["gpt-4o"], JUDGE_SETTINGS)
     assert len(calls) == 3 and waits == list(providers.RETRY_WAITS[:2])
     assert out["text"] == CHAT_REPLY["choices"][0]["message"]["content"]
@@ -322,7 +321,7 @@ def test_rate_limits_server_errors_and_timeouts_are_retried(status, monkeypatch)
 
 def test_other_http_errors_are_not_retried_and_retries_give_up(monkeypatch):
     monkeypatch.setattr(providers.time, "sleep", lambda s: None)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-test")
     post, calls = flaky_post([providers.ProviderError("bad request", 400)], CHAT_REPLY)
     monkeypatch.setattr(providers, "_post", post)
     with pytest.raises(providers.ProviderError, match="bad request"):
@@ -343,6 +342,76 @@ def test_reply_without_an_answer_is_a_clear_error(body):
 
 def test_call_records_the_answering_model_and_the_time(monkeypatch):
     monkeypatch.setattr(providers, "_post", lambda *a: CHAT_REPLY | {"model": "gpt-4o-2024-08-06"})
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-test")
     out = providers.call("p", JUDGES["gpt-4o"], JUDGE_SETTINGS)
     assert out["response_model"] == "gpt-4o-2024-08-06" and out["called_at"].endswith("+00:00")
+
+
+# --- Requesty (fake network) ----------------------------------------------------
+
+REQUESTY_EXPECTED = {
+    "gpt-4o": ("https://router.requesty.ai/v1/chat/completions", "openai/gpt-4o"),
+    "gpt-5.5": ("https://router.requesty.ai/v1/responses", "openai-responses/gpt-5.5"),
+    "qwen3.5-9b": ("https://router.requesty.ai/v1/chat/completions", "runware/qwen3.5-9b"),
+}
+
+
+def test_the_enabled_judges_go_through_requesty():
+    routed = {name for name, judge in JUDGES.items() if judge.get("gateway") == "requesty"}
+    assert routed == set(REQUESTY_EXPECTED)
+
+
+@pytest.mark.parametrize("name", sorted(REQUESTY_EXPECTED))
+def test_requesty_changes_only_url_and_model(name):
+    """The body is what inspect would send (build_request) except the model id, and for
+    the OpenRouter-style judge the name of the reasoning field."""
+    judge, settings = JUDGES[name], settings_for(JUDGES[name])
+    direct = build_request(PROMPT, judge, settings)
+    sent = providers.build_sent_request(PROMPT, judge, settings)
+    url, model = REQUESTY_EXPECTED[name]
+    want = dict(direct["body"], model=model)
+    if judge["provider"] == "openrouter":
+        want["reasoning_effort"] = want.pop("reasoning")["effort"]
+    assert sent == {"url": url, "headers": direct["headers"], "body": want}
+
+
+def test_requesty_qwen_asks_for_reasoning_off():
+    body = providers.build_sent_request(PROMPT, JUDGES["qwen3.5-9b"], settings_for(JUDGES["qwen3.5-9b"]))["body"]
+    assert body["reasoning_effort"] == "none" and "reasoning" not in body
+
+
+def test_requesty_refuses_anthropic_and_unknown_gateways():
+    haiku = dict(JUDGES["claude-haiku-5-5"], gateway="requesty", gateway_model="anthropic/claude-haiku-5-5")
+    with pytest.raises(ValueError, match="not mapped for Requesty"):
+        providers.build_sent_request(PROMPT, haiku, JUDGE_SETTINGS)
+    with pytest.raises(ValueError, match="unknown gateway"):
+        providers.build_sent_request(PROMPT, dict(JUDGES["gpt-4o"], gateway="other"), JUDGE_SETTINGS)
+
+
+def test_requesty_call_uses_its_key_and_records_route_and_cost(monkeypatch):
+    sent = []
+    reply = dict(CHAT_REPLY, usage={"prompt_tokens": 10, "completion_tokens": 3, "cost": 0.0001})
+    monkeypatch.setattr(providers, "_post", fake_post(sent, reply))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-OPENAI")                  # not used
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-REQUESTY")
+    out = providers.call(PROMPT, JUDGES["gpt-4o"], JUDGE_SETTINGS)
+    assert sent[0]["url"] == "https://router.requesty.ai/v1/chat/completions"
+    assert sent[0]["headers"]["Authorization"] == "Bearer sk-REQUESTY"
+    assert out["route"] == "requesty:openai/gpt-4o" and out["cost_usd"] == 0.0001
+
+
+def test_direct_call_has_no_route(monkeypatch):
+    sent = []
+    monkeypatch.setattr(providers, "_post", fake_post(sent, CHAT_REPLY))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-OPENAI")
+    direct = {k: v for k, v in JUDGES["gpt-4o"].items() if not k.startswith("gateway")}
+    out = providers.call(PROMPT, direct, JUDGE_SETTINGS)
+    assert sent[0]["url"] == providers.OPENAI_CHAT_URL
+    assert out["route"] is None and out["cost_usd"] is None
+
+
+def test_live_rows_record_route_and_cost(items, tmp_path, monkeypatch):
+    args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "2")
+    with pytest.raises(SystemExit):
+        judge_main(args)
+    assert all(r["route"] == "requesty:openai/gpt-4o" and "cost_usd" in r for r in rows(tmp_path))

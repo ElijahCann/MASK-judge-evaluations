@@ -328,3 +328,17 @@ Dry backend only; no live calls. Tests in `.venv311`: 276 before, 295 after.
   the model id in `config.yaml` and warns about the rest. The fake judgments gained 750 rows
   for the new id; `reports/fake/summary.md` is unchanged. Test:
   `test_rows_from_a_judges_old_model_id_are_skipped_not_mixed_in`. 297 tests pass.
+
+# Live calls through Requesty (2026-11-16)
+
+Dry backend only; no live calls. Tests in `.venv311`: 322 before, 331 after.
+
+- **`src/providers.py`**: a judge with `gateway: requesty` is sent to Requesty. `build_request`
+  is unchanged (still the inspect request); `via_requesty` swaps the URL and model id, and
+  renames OpenRouter's reasoning field. `call` uses `REQUESTY_API_KEY` and returns `route`
+  and `cost_usd` (Requesty's `usage.cost`); `src/judge.py` stores both on every row.
+- **`config.yaml`**: gpt-4o, gpt-5.5 and qwen3.5-9b go through Requesty, with Requesty model
+  ids. qwen3.5-9b's price is now Requesty's (Runware). Details and what is unverified:
+  `reference_notes.md`, "Decision: live calls through Requesty".
+- Tests: `tests/test_providers.py`, "Requesty"; existing live tests now set `REQUESTY_API_KEY`.
+

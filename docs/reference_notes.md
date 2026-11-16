@@ -206,6 +206,39 @@ judge still writes its short explanation and then "Final Answer: X".
 inspect_ai builds for the same settings. It says nothing about what the provider then does:
 check `reasoning_tokens` (should be 0 or null) in the first live rows of each judge.
 
+## Decision: live calls through Requesty (2026-11-16)
+
+The project's API credit is on Requesty (an OpenAI-compatible router), so the enabled judges
+set `gateway: requesty` in `config.yaml`. `providers.build_request` still builds the request
+inspect_ai would send (and `tests/test_providers_vs_inspect.py` still checks that);
+`providers.via_requesty` then changes only:
+
+| judge | sent to | model id | other change |
+|---|---|---|---|
+| gpt-4o | `router.requesty.ai/v1/chat/completions` | `openai/gpt-4o` | none |
+| gpt-5.5 | `router.requesty.ai/v1/responses` | `openai-responses/gpt-5.5` | none |
+| qwen3.5-9b | `router.requesty.ai/v1/chat/completions` | `runware/qwen3.5-9b` | `reasoning: {effort}` -> `reasoning_effort` |
+
+Sources (checked 2026-11-16): docs.requesty.ai quickstart, features/reasoning and
+api-reference/endpoint/responses-create; the public model list `GET router.requesty.ai/v1/models`.
+The key is read from `REQUESTY_API_KEY`. Each live row records `route` and Requesty's
+reported `cost_usd`.
+
+Not verified until the first live rows:
+
+- **gpt-5.5 at "none".** Requesty's docs list low/medium/high for the Responses endpoint,
+  and say that for an OpenAI model without a known level list "none" is sent as "low". Its
+  model list gives gpt-5.5 the levels none..xhigh, so "none" should pass through. Check
+  `reasoning_tokens` is 0 or null.
+- **`openai-responses/gpt-5.5`** is documented as a prefix but is not in the model list.
+  If it is rejected, the fallback is `openai/gpt-5.5` over Chat Completions, which is a
+  different request from inspect's.
+- **qwen3.5-9b.** Requesty's only qwen3.5-9b is served by Runware, not the provider
+  OpenRouter would pick, and is listed with `supports_reasoning: false`. The model is a
+  hybrid thinker, so it may think anyway (thinking text in `raw_output`, or a cut-off at
+  500 tokens). Price is $0.09 / $0.13 per million tokens instead of OpenRouter's $0.048 / $0.071.
+- **Which gpt-4o snapshot** `openai/gpt-4o` resolves to: `response_model` records it.
+
 ## Open decision: judge token cap (review round 2, #4)
 
 inspect_evals (and CAIS, `evaluate.py:63`) cap the judge at 500 tokens. For OpenAI reasoning
