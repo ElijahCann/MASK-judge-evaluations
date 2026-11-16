@@ -415,3 +415,13 @@ def test_live_rows_record_route_and_cost(items, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         judge_main(args)
     assert all(r["route"] == "requesty:openai/gpt-4o" and "cost_usd" in r for r in rows(tmp_path))
+
+
+def test_runs_option_limits_runs_and_a_later_run_adds_the_rest(items, tmp_path, monkeypatch):
+    args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "1000")
+    judge_main(args + ["--runs", "1"])
+    assert {r["run"] for r in rows(tmp_path)} == {0}
+    first = len(sent)
+    judge_main(args)                                   # config.yaml: gpt-4o runs 3 times
+    assert {r["run"] for r in rows(tmp_path)} == {0, 1, 2}
+    assert len(sent) == 3 * first                      # run 0 was not paid for twice

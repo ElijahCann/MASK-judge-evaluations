@@ -321,6 +321,9 @@ def main(argv=None):
     parser.add_argument("--max-calls", type=int, default=20,
                         help="live backend only: stop after this many new (uncached) calls in "
                              "total, across all judges (default 20)")
+    parser.add_argument("--runs", type=int,
+                        help="runs per judge, overriding config.yaml (e.g. 1 for a cheap pilot; a "
+                             "later run without it adds the missing runs and reuses run 0)")
     args = parser.parse_args(argv)
     if args.live and args.backend == "dry":
         parser.error("--live was passed but the backend is dry, so nothing would go live; "
@@ -329,6 +332,8 @@ def main(argv=None):
         judges = select_judges(cfg, args.judges, args.include_disabled)
     except ValueError as e:
         parser.error(str(e))
+    if args.runs is not None:
+        judges = [dict(j, runs=args.runs) for j in judges]
     if args.backend == "live":
         # live judge outputs quote the subject's answers: only ever into a gitignored file
         require_gitignored(args.judgments, "live judgments")

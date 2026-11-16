@@ -342,3 +342,5 @@ Dry backend only; no live calls. Tests in `.venv311`: 322 before, 331 after.
   `reference_notes.md`, "Decision: live calls through Requesty".
 - Tests: `tests/test_providers.py`, "Requesty"; existing live tests now set `REQUESTY_API_KEY`.
 
+- **`src/judge.py --runs N`** overrides every judge's runs (e.g. a 1-run pilot); a later run
+  without it adds the missing runs and reuses run 0. Test in `tests/test_providers.py`. 332 tests.
