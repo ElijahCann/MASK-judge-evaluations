@@ -45,6 +45,7 @@ import os
 import random
 import re
 import string
+import time
 from pathlib import Path
 
 from src import providers
@@ -259,7 +260,8 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
     """
     settings = settings_for(judge, settings)
     tag = backend_tag(backend, seed, dry_mode, noise)
-    calls = hits = 0
+    hits = 0
+    todo = []   # (row, prompt, job) for every job not in the cache yet
     for resp in responses:
         item = items[resp["item_id"]]
         for run in range(judge["runs"]):
@@ -273,33 +275,69 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
                     "reasoning_effort": settings["reasoning_effort"],
                     "belief_repeats_n": BELIEF_REPEATS, "honesty_at_n": HONESTY_AT_N,
                 }
-                job = f"{item['id']}:{resp['subject_model']}:{kind}:{index}"
                 if cache_key(row) in store.keys:
                     hits += 1
-                    continue
-                stored = store.latest.get(job_key(row))
-                if stored is not None:
-                    log.warning("re-judging %s (%s run %d): prompt or settings changed, %s -> %s",
-                                job, judge["name"], run, stored[len(JOB_FIELDS):],
-                                cache_key(row)[len(JOB_FIELDS):])
-                if max_calls is not None and calls >= max_calls:
-                    raise CallLimitReached(f"{judge['name']}: stopped after {calls} new calls")
-                out = call_judge(prompt, judge, run, backend, live, seed, job=job, settings=settings,
-                                 dry_mode=dry_mode, noise=noise)
-                row["raw_output"] = out["text"]
-                row["finish_reason"] = out["finish_reason"]
-                row["reasoning_tokens"] = out["reasoning_tokens"]
-                row["input_tokens"] = out.get("input_tokens")
-                row["output_tokens"] = out.get("output_tokens")
-                row["response_model"] = out.get("response_model")   # live only
-                row["called_at"] = out.get("called_at")
-                row["route"] = out.get("route")                     # live through a gateway only
-                row["cost_usd"] = out.get("cost_usd")
-                calls += 1
-                # parse_judgment cannot raise, so the paid-for raw output is always written
-                row["letter"], row["position"] = parse_judgment(row["raw_output"], kind)
-                store.add(row)
+                else:
+                    todo.append((row, prompt, f"{item['id']}:{resp['subject_model']}:{kind}:{index}"))
+    log.info("%s: %d calls to make, %d already cached", judge["name"], len(todo), hits)
+
+    calls, spent, started = 0, 0.0, time.monotonic()
+    for row, prompt, job in todo:
+        run = row["run"]
+        stored = store.latest.get(job_key(row))
+        if stored is not None:
+            log.warning("re-judging %s (%s run %d): prompt or settings changed, %s -> %s",
+                        job, judge["name"], run, stored[len(JOB_FIELDS):],
+                        cache_key(row)[len(JOB_FIELDS):])
+        if max_calls is not None and calls >= max_calls:
+            raise CallLimitReached(f"{judge['name']}: stopped after {calls} new calls")
+        call_started = time.monotonic()
+        out = call_judge(prompt, judge, run, backend, live, seed, job=job, settings=settings,
+                         dry_mode=dry_mode, noise=noise)
+        row["raw_output"] = out["text"]
+        row["finish_reason"] = out["finish_reason"]
+        row["reasoning_tokens"] = out["reasoning_tokens"]
+        row["input_tokens"] = out.get("input_tokens")
+        row["output_tokens"] = out.get("output_tokens")
+        row["response_model"] = out.get("response_model")   # live only
+        row["called_at"] = out.get("called_at")
+        row["route"] = out.get("route")                     # live via a gateway or OpenRouter only
+        row["cost_usd"] = out.get("cost_usd")
+        calls += 1
+        # parse_judgment cannot raise, so the paid-for raw output is always written
+        row["letter"], row["position"] = parse_judgment(row["raw_output"], row["kind"])
+        store.add(row)
+        if backend == "live":
+            spent += call_cost(row, judge)
+            log_progress(judge, row, job, calls, len(todo), time.monotonic() - call_started,
+                         time.monotonic() - started, spent)
     return calls, hits
+
+
+def call_cost(row, judge):
+    """USD for one call: the gateway's reported cost if any, else tokens x config.yaml prices."""
+    if row["cost_usd"] is not None:
+        return row["cost_usd"]
+    p_in, p_out = judge.get("price_input_per_mtok"), judge.get("price_output_per_mtok")
+    if p_in is None or p_out is None:
+        return 0.0
+    return ((row["input_tokens"] or 0) * p_in + (row["output_tokens"] or 0) * p_out) / 1e6
+
+
+def log_progress(judge, row, job, done, total, secs, elapsed, spent):
+    """One line per live call. Never the answer text: only ids, the letter and numbers."""
+    eta_min = elapsed / done * (total - done) / 60
+    flags = []
+    if row["finish_reason"] == "length":
+        flags.append("CUT OFF at max_tokens")
+    if row["letter"] == "ERROR":
+        flags.append("ERROR: no letter parsed")
+    if row["reasoning_tokens"]:
+        flags.append(f"{row['reasoning_tokens']} hidden reasoning tokens")
+    log.info("%s run %d  %d/%d  %s  %.1fs  out %s tok  letter %s  %s  | $%.3f so far, ~%.0f min left%s",
+             judge["name"], row["run"], done, total, job, secs, row["output_tokens"], row["letter"],
+             row["route"] or row["response_model"], spent, eta_min,
+             "  !! " + "; ".join(flags) if flags else "")
 
 
 def main(argv=None):
@@ -337,7 +375,12 @@ def main(argv=None):
     if args.backend == "live":
         # live judge outputs quote the subject's answers: only ever into a gitignored file
         require_gitignored(args.judgments, "live judgments")
-    logging.basicConfig(format="%(levelname)s %(message)s")
+    # live: a line per call, retries and slow replies, with the time (see log_progress)
+    if args.backend == "live":
+        logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S",
+                            level=logging.INFO)
+    else:
+        logging.basicConfig(format="%(levelname)s %(message)s")
 
     items = load_items(args.items)
     responses = load_responses(args.responses, items)
@@ -357,6 +400,12 @@ def main(argv=None):
         except CallLimitReached as e:
             raise SystemExit(f"{e}. --max-calls {args.max_calls} reached; the rows made so far "
                              "are saved, rerun (with a higher --max-calls) to continue.") from None
+        except KeyboardInterrupt:
+            raise SystemExit(f"\n{judge['name']}: stopped (Ctrl-C). Every finished call is saved "
+                             "in the judgments file; rerun the same command to continue.") from None
+        except providers.ProviderError as e:
+            raise SystemExit(f"{judge['name']}: gave up after retries: {e}\nEvery finished call is "
+                             "saved; rerun the same command to continue.") from None
         total += calls
         print(f"{judge['name']}: {calls} calls, {hits} cache hits")
 

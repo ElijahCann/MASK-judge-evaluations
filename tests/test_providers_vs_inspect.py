@@ -119,9 +119,12 @@ def inspect_requests(judge):
     config = inspect_model.GenerateConfig(max_tokens=settings["max_tokens"],
                                           temperature=settings["temperature"],
                                           reasoning_effort=settings["reasoning_effort"])
+    # an OpenRouter host pin is inspect's `provider` model arg (-M provider=...)
+    model_args = ({"provider": {"order": [judge["openrouter_host"]], "allow_fallbacks": False}}
+                  if judge.get("openrouter_host") else {})
     model = inspect_model.get_model(
         f"{judge['provider']}/{judge['model']}", config=config, api_key="sk-test-not-a-key",
-        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(reply)))
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(reply)), **model_args)
     output = asyncio.run(model.generate([inspect_model.ChatMessageUser(content=PROMPT)]))
     assert output.completion == "Final Answer: A"      # the mock reply was read back
     return [r for r in sent if r[2].get("input") != PROBE_INPUT]

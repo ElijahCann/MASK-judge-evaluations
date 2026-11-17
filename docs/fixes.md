@@ -344,3 +344,19 @@ Dry backend only; no live calls. Tests in `.venv311`: 322 before, 331 after.
 
 - **`src/judge.py --runs N`** overrides every judge's runs (e.g. a 1-run pilot); a later run
   without it adds the missing runs and reuses run 0. Test in `tests/test_providers.py`. 332 tests.
+
+# Qwen via OpenRouter on one host; live runs report progress (2026-11-17)
+
+Dry backend only; no live calls. Tests in `.venv311`: 341 pass.
+
+- **qwen3.5-9b** is sent to OpenRouter directly, pinned to `deepinfra/bf16` with no
+  fallbacks (`openrouter_host` in `config.yaml`); Requesty's Runware host rejected the model
+  id. `route` records the host that answered. See `reference_notes.md`, "Decision: live calls
+  through Requesty".
+- **`src/judge.py`**: a live run counts its calls first, then logs one line per call (ids,
+  letter, seconds, cost so far, minutes left; flags for cut-offs, ERRORs and hidden
+  reasoning, never the answer text). Ctrl-C or a provider that keeps failing ends with a
+  message, not a traceback; finished calls are saved, so rerunning continues.
+- **`src/providers.py`**: each retry is logged; a reply must be complete within 180 s
+  (OpenRouter's keep-alive blanks could otherwise hang a call for ever), past that it is retried.
+

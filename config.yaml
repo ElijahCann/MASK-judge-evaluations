@@ -106,14 +106,16 @@ judges:
     # hidden reasoning off. NOT verified that Qwen obeys it: check reasoning_tokens in the
     # first live rows.
     reasoning_effort: "none"
-    gateway: requesty
-    # Requesty's only qwen3.5-9b, served by Runware (GET /v1/models, 2026-11-16). Requesty
-    # lists it with supports_reasoning: false, so it may ignore reasoning_effort: check
-    # reasoning_tokens and the raw output for thinking text in the first live rows.
-    gateway_model: runware/qwen3.5-9b
-    # Requesty GET /v1/models, runware/qwen3.5-9b, 2026-11-16 (OpenRouter was $0.048 / $0.071); CHECK
-    price_input_per_mtok: 0.09
-    price_output_per_mtok: 0.13
+    # Sent to OpenRouter directly, not through Requesty: Requesty's only qwen3.5-9b (Runware)
+    # rejected the model id in the 2026-11-16 pilot (HTTP 400). Every call is pinned to one
+    # OpenRouter host, no fallbacks, so the whole run is served the same way; the host that
+    # answered is recorded in each row's `route`.
+    # DeepInfra bf16: full precision, 100% uptime (GET /api/v1/models/qwen/qwen3.5-9b/endpoints,
+    # 2026-11-17).
+    openrouter_host: deepinfra/bf16
+    # same endpoint list, deepinfra/bf16, 2026-11-17
+    price_input_per_mtok: 0.10
+    price_output_per_mtok: 0.15
 
 # Defaults are for REAL data. data/real/ is gitignored: real answers come from private logs
 # and must never be committed. Fake fixtures and dry outputs live in data/fake/ (tracked);

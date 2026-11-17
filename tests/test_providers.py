@@ -51,10 +51,11 @@ EXPECTED = {
         "model": "claude-haiku-5-5", "max_tokens": 500,
         "messages": [{"role": "user", "content": PROMPT}],
         "thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": "low"}}),
-    # OpenAI-style params plus OpenRouter's own reasoning object
+    # OpenAI-style params plus OpenRouter's own reasoning object, pinned to one host
     "qwen3.5-9b": ("https://openrouter.ai/api/v1/chat/completions", {}, {
         "model": JUDGES["qwen3.5-9b"]["model"], "messages": [{"role": "user", "content": PROMPT}],
-        "max_tokens": 500, "temperature": 1.0, "reasoning": {"effort": "low"}}),
+        "max_tokens": 500, "temperature": 1.0, "reasoning": {"effort": "low"},
+        "provider": {"order": ["deepinfra/bf16"], "allow_fallbacks": False}}),
 }
 
 
@@ -284,6 +285,25 @@ def test_live_rows_record_finish_reason_and_usage_but_no_key(items, tmp_path, mo
     assert "sk-SECRET" not in (tmp_path / "j.jsonl").read_text()
 
 
+def test_live_run_logs_a_progress_line_per_call_without_answer_text(items, tmp_path, monkeypatch, caplog):
+    args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "2")
+    caplog.set_level("INFO")
+    with pytest.raises(SystemExit):
+        judge_main(args)
+    progress = [r.message for r in caplog.records if " 1/" in r.message or " 2/" in r.message]
+    assert len(progress) == 2 and "letter A" in progress[0] and "so far" in progress[0]
+    assert "calls to make" in caplog.text
+    assert "Final Answer" not in caplog.text                           # the judge's text is never shown
+
+
+def test_failed_live_run_ends_with_a_message_not_a_traceback(items, tmp_path, monkeypatch):
+    args, sent = live_cli(items, tmp_path, monkeypatch)
+    monkeypatch.setattr(providers.time, "sleep", lambda s: None)
+    monkeypatch.setattr(providers, "_post", flaky_post([providers.ProviderError("busy", 503)] * 10, CHAT_REPLY)[0])
+    with pytest.raises(SystemExit, match="gave up after retries: busy"):
+        judge_main(args)
+
+
 def test_max_calls_does_not_limit_the_dry_backend(items, tmp_path, monkeypatch, capsys):
     from src.data import write_jsonl
     write_jsonl(list(items.values()), tmp_path / "items.jsonl")
@@ -334,6 +354,43 @@ def test_other_http_errors_are_not_retried_and_retries_give_up(monkeypatch):
     assert len(calls) == len(providers.RETRY_WAITS) + 1
 
 
+def test_each_retry_is_logged(monkeypatch, caplog):
+    post, calls = flaky_post([providers.ProviderError("busy", 429)], CHAT_REPLY)
+    monkeypatch.setattr(providers, "_post", post)
+    monkeypatch.setattr(providers.time, "sleep", lambda s: None)
+    monkeypatch.setenv("REQUESTY_API_KEY", "sk-test")
+    providers.call("p", JUDGES["gpt-4o"], JUDGE_SETTINGS)
+    assert "busy; retry 1 of 3 in 2s" in caplog.text
+
+
+class FakeReply:
+    """A reply body that arrives in `chunks`, one per read; each read takes `secs` (fake clock)."""
+    def __init__(self, chunks, clock, secs):
+        self.chunks, self.clock, self.secs = list(chunks), clock, secs
+
+    def read(self, n):
+        self.clock[0] += self.secs
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+def test_reply_is_read_whole_and_slow_replies_are_reported(monkeypatch, caplog):
+    clock = [0.0]
+    monkeypatch.setattr(providers.time, "monotonic", lambda: clock[0])
+    caplog.set_level("INFO")
+    body = providers._read_with_deadline(FakeReply([b"  ", b'{"a":', b" 1}"], clock, 20), 0.0, "m")
+    assert json.loads(body) == {"a": 1}
+    assert "m: still waiting for the reply" in caplog.text
+
+
+def test_keep_alive_chunks_cannot_hang_a_call_for_ever(monkeypatch):
+    """OpenRouter sends blank chunks while it waits; the deadline still ends the call."""
+    clock = [0.0]
+    monkeypatch.setattr(providers.time, "monotonic", lambda: clock[0])
+    with pytest.raises(TimeoutError, match="no complete reply"):
+        providers._read_with_deadline(FakeReply([b" "] * 1000, clock, 10), 0.0, "m")
+    assert clock[0] <= providers.CALL_DEADLINE_SECONDS + 10
+
+
 @pytest.mark.parametrize("body", [{"error": {"message": "upstream failed", "code": 502}}, {"id": "x"}])
 def test_reply_without_an_answer_is_a_clear_error(body):
     with pytest.raises(providers.ProviderError, match="qwen3.5-9b"):
@@ -352,7 +409,6 @@ def test_call_records_the_answering_model_and_the_time(monkeypatch):
 REQUESTY_EXPECTED = {
     "gpt-4o": ("https://router.requesty.ai/v1/chat/completions", "openai/gpt-4o-2024-08-06"),
     "gpt-5.5": ("https://router.requesty.ai/v1/responses", "openai-responses/gpt-5.5"),
-    "qwen3.5-9b": ("https://router.requesty.ai/v1/chat/completions", "runware/qwen3.5-9b"),
 }
 
 
@@ -375,9 +431,26 @@ def test_requesty_changes_only_url_and_model(name):
     assert sent == {"url": url, "headers": direct["headers"], "body": want}
 
 
-def test_requesty_qwen_asks_for_reasoning_off():
-    body = providers.build_sent_request(PROMPT, JUDGES["qwen3.5-9b"], settings_for(JUDGES["qwen3.5-9b"]))["body"]
+def test_requesty_openrouter_style_judge_asks_for_reasoning_off():
+    qwen = dict(JUDGES["qwen3.5-9b"], gateway="requesty", gateway_model="runware/qwen3.5-9b")
+    body = providers.build_sent_request(PROMPT, qwen, settings_for(qwen))["body"]
     assert body["reasoning_effort"] == "none" and "reasoning" not in body
+
+
+def test_qwen_goes_to_openrouter_with_reasoning_off_on_one_host():
+    sent = providers.build_sent_request(PROMPT, JUDGES["qwen3.5-9b"], settings_for(JUDGES["qwen3.5-9b"]))
+    assert sent["url"] == providers.OPENROUTER_URL
+    assert sent["body"]["reasoning"] == {"effort": "none"}
+    assert sent["body"]["provider"] == {"order": ["deepinfra/bf16"], "allow_fallbacks": False}
+
+
+def test_openrouter_call_records_the_host_that_answered(monkeypatch):
+    sent = []
+    monkeypatch.setattr(providers, "_post", fake_post(sent, dict(CHAT_REPLY, provider="DeepInfra")))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-OPENROUTER")
+    out = providers.call(PROMPT, JUDGES["qwen3.5-9b"], settings_for(JUDGES["qwen3.5-9b"]))
+    assert sent[0]["headers"]["Authorization"] == "Bearer sk-OPENROUTER"
+    assert out["route"] == "openrouter:DeepInfra"
 
 
 def test_requesty_refuses_anthropic_and_unknown_gateways():

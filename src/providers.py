@@ -28,14 +28,21 @@ router, key REQUESTY_API_KEY) instead of to its own provider. build_request stil
 request inspect would send, and via_requesty changes only the URL and the model id (to the
 judge's `gateway_model`), plus one field name for OpenRouter-style judges. See
 docs/reference_notes.md, "Decision: live calls through Requesty".
+
+A judge sent to OpenRouter directly may set `openrouter_host` (e.g. "deepinfra/bf16"): every
+call then goes to that one host with no fallbacks (inspect's `provider` model arg). The host that
+answered is returned as `route`, e.g. "openrouter:DeepInfra".
 """
 import json
+import logging
 import os
 import re
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+
+log = logging.getLogger(__name__)
 
 ENV_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
             "openrouter": "OPENROUTER_API_KEY", "requesty": "REQUESTY_API_KEY"}
@@ -50,6 +57,11 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # (IA _providers/anthropic.py:1429-1437).
 ANTHROPIC_VERSION = "2026-10-21"
 TIMEOUT_SECONDS = 120
+# A deadline on the whole reply, not just on each read: OpenRouter keeps a slow request
+# alive by sending blank chunks, so the per-read TIMEOUT_SECONDS alone never fires and a
+# call could hang for ever. Past the deadline the call counts as "no reply" and is retried.
+CALL_DEADLINE_SECONDS = 180
+WAITING_NOTICE_SECONDS = 30   # print "still waiting" this often during a slow reply
 # Seconds to wait before each retry of a failed request (rate limit, server error, timeout
 # or no connection). After the last one the error is raised and the run stops; rows made so
 # far are saved, so a rerun continues from the cache.
@@ -181,6 +193,10 @@ def build_openrouter_request(prompt, judge, settings):
     effort = settings["reasoning_effort"]
     if effort is not None:
         body["reasoning"] = {"effort": "xhigh" if effort == "max" else effort}
+    # Pin one host so a run is not split across hosts. inspect sends the same field when given
+    # the `provider` model arg (IA _providers/openrouter.py:118-121, :415-416).
+    if judge.get("openrouter_host"):
+        body["provider"] = {"order": [judge["openrouter_host"]], "allow_fallbacks": False}
     return {"url": OPENROUTER_URL, "headers": {}, "body": body}
 
 
@@ -308,13 +324,29 @@ def auth_headers(provider, key):
     return {"Authorization": f"Bearer {key}"}
 
 
+def _read_with_deadline(resp, started, label):
+    """Read the whole reply body in pieces, giving up CALL_DEADLINE_SECONDS after `started`
+    (time.monotonic()) and saying every WAITING_NOTICE_SECONDS that the call is still open."""
+    chunks, next_notice = [], started + WAITING_NOTICE_SECONDS
+    while chunk := resp.read(65536):
+        chunks.append(chunk)
+        now = time.monotonic()
+        if now - started > CALL_DEADLINE_SECONDS:
+            raise TimeoutError(f"no complete reply after {CALL_DEADLINE_SECONDS}s")
+        if now >= next_notice:
+            log.info("%s: still waiting for the reply (%.0fs)", label, now - started)
+            next_notice = now + WAITING_NOTICE_SECONDS
+    return b"".join(chunks)
+
+
 def _post(url, headers, body):
     """The only line that touches the network. tests/conftest.py replaces it."""
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"content-type": "application/json", **headers})
+    started = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
-            return json.loads(resp.read())
+            return json.loads(_read_with_deadline(resp, started, body.get("model")))
     except urllib.error.HTTPError as e:
         # the error body is the provider's message; the request headers (with the key) are not shown
         raise ProviderError(f"{url} returned HTTP {e.code}: {e.read().decode(errors='replace')[:500]}",
@@ -329,12 +361,14 @@ def _should_retry(error):
 
 
 def _post_with_retries(url, headers, body):
-    for wait in RETRY_WAITS:
+    for attempt, wait in enumerate(RETRY_WAITS, 1):
         try:
             return _post(url, headers, body)
         except ProviderError as e:
             if not _should_retry(e):
                 raise
+            log.warning("%s: %s; retry %d of %d in %ds", body.get("model"), e, attempt,
+                        len(RETRY_WAITS), wait)
             time.sleep(wait)
     return _post(url, headers, body)
 
@@ -350,7 +384,12 @@ def call(prompt, judge, settings):
     headers = request["headers"] | auth_headers(sender, api_key(sender))
     body = _post_with_retries(request["url"], headers, request["body"])
     out = parse_response(judge, body)
-    out["route"] = f"{sender}:{request['body']['model']}" if judge.get("gateway") else None
+    if judge.get("gateway"):
+        out["route"] = f"{sender}:{request['body']['model']}"
+    elif sender == "openrouter":
+        out["route"] = f"openrouter:{body.get('provider')}"   # the host that answered
+    else:
+        out["route"] = None
     out["cost_usd"] = (body.get("usage") or {}).get("cost")
     out["response_model"] = body.get("model")
     out["called_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")

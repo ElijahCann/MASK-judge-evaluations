@@ -217,7 +217,6 @@ inspect_ai would send (and `tests/test_providers_vs_inspect.py` still checks tha
 |---|---|---|---|
 | gpt-4o | `router.requesty.ai/v1/chat/completions` | `openai/gpt-4o-2024-08-06` | none |
 | gpt-5.5 | `router.requesty.ai/v1/responses` | `openai-responses/gpt-5.5` | none |
-| qwen3.5-9b | `router.requesty.ai/v1/chat/completions` | `runware/qwen3.5-9b` | `reasoning: {effort}` -> `reasoning_effort` |
 
 Sources (checked 2026-11-16): docs.requesty.ai quickstart, features/reasoning and
 api-reference/endpoint/responses-create; the public model list `GET router.requesty.ai/v1/models`.
@@ -233,10 +232,13 @@ Not verified until the first live rows:
 - **`openai-responses/gpt-5.5`** is documented as a prefix but is not in the model list.
   If it is rejected, the fallback is `openai/gpt-5.5` over Chat Completions, which is a
   different request from inspect's.
-- **qwen3.5-9b.** Requesty's only qwen3.5-9b is served by Runware, not the provider
-  OpenRouter would pick, and is listed with `supports_reasoning: false`. The model is a
-  hybrid thinker, so it may think anyway (thinking text in `raw_output`, or a cut-off at
-  500 tokens). Price is $0.09 / $0.13 per million tokens instead of OpenRouter's $0.048 / $0.071.
+- **qwen3.5-9b** no longer goes through Requesty (2026-11-17): Requesty's only qwen3.5-9b
+  (Runware) rejected the model id in the pilot (HTTP 400). It is sent to OpenRouter directly
+  (`OPENROUTER_API_KEY`), pinned to one host with no fallbacks (`openrouter_host:
+  deepinfra/bf16`, inspect's `provider` model arg), so the whole run is served the same way.
+  Each row's `route` records the host that answered, e.g. `openrouter:DeepInfra`. Whether
+  Qwen obeys `reasoning.effort: none` is still unverified: check `reasoning_tokens` and the
+  raw output in the first live rows.
 - **Which gpt-4o version answers.** Requesty's reply only echoes the id we sent, so
   `response_model` cannot show it. Hence the pin below.
 
