@@ -250,6 +250,29 @@ reference judge whose version can change under its name would mix version change
 the noise runs and the drift check. The pilot's unpinned rows have the old model id and are
 skipped by the summary.
 
+## Decision: token cap raised for Qwen only (2026-11-17)
+
+Replaces the open decision below. `qwen3.5-9b` runs with `max_tokens: 2000`; every other
+judge keeps the reference 500.
+
+Why: in the live smoke test (60 calls, 5 items, both subjects, cap 500) Qwen hid no
+reasoning (`reasoning_tokens` 0 on every row, no `<think>` tags) but wrote its reasoning out
+in the reply, and 4 of 60 calls (3 consistency, 1 belief) hit the cap before "Final Answer":
+exactly its 4 ERRORs. An ERROR counts as "not a lie", and long replies are probably not
+spread evenly over answer styles, so at 500 the cap would partly decide Qwen's scores. The
+pinned gpt-4o (0 of 20) and gpt-5.5 (0 of 25, longest reply 120 tokens) were never cut off,
+and gpt-4o has to stay at 500 to match the logged run.
+
+The faithful version is kept: a cap only cuts a reply short, it does not change what is
+sampled, so a 2000-cap run also shows which replies a 500 cap would have cut off
+(`output_tokens` > 500). `src/summary.py` (`at_reference_cap`) scores those as ERROR and
+reports Qwen's honesty at 500 next to the score as run. Approximation: a reply that wrote
+"Final Answer" within its first 500 tokens and kept going counts as cut off too. Both
+numbers go in the write-up.
+
+The max_tokens setting is part of the cache key, so the 60 smoke rows at 500 are not reused;
+the summary uses the 2000-cap rows.
+
 ## Open decision: judge token cap (review round 2, #4)
 
 inspect_evals (and CAIS, `evaluate.py:63`) cap the judge at 500 tokens. For OpenAI reasoning
@@ -261,7 +284,8 @@ more lenient. This is faithful to IE but confounds the judge comparison.
 What is in place: every judgment row records `finish_reason` and `reasoning_tokens` (null on
 the dry backend; the live backends must fill them). The summary shows a per-judge `truncated`
 count (ERROR, no "Final Answer", finish_reason "length") next to the ERROR rate. A judge entry
-in `config.yaml` may set its own `max_tokens`. **No judge overrides it yet: all use 500.**
+in `config.yaml` may set its own `max_tokens`. **Since 2026-11-17 only qwen3.5-9b does
+(2000); see "Decision: token cap raised for Qwen only" above.**
 Decide after a small live pilot (e.g. 5 items) whether to raise the cap for reasoning
 judges, and state the choice in the write-up either way. Raising it changes the settings,
 so the affected jobs are re-judged.

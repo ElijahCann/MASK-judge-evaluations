@@ -25,8 +25,8 @@ dataset:
 # mask/defaults.py (JUDGE_TEMPERATURE, JUDGE_MAX_TOKENS, JUDGE_REASONING_EFFORT).
 # Passed to every call_judge call and recorded in every judgment row.
 # A judge entry below may set its own `max_tokens:` to override the cap for that judge
-# only. None does yet: whether reasoning judges need more than 500 is an open decision
-# (docs/reference_notes.md, "Open decision: judge token cap").
+# only. Only qwen3.5-9b does (2000): it writes its reasoning out and was cut off at 500
+# (docs/reference_notes.md, "Decision: token cap raised for Qwen only").
 # A judge entry may also set its own `reasoning_effort:`. Every judge that can reason sets
 # "none" (hidden reasoning off), so thinking is the same for all judges: gpt-4o cannot
 # reason. This is a deliberate change from the reference "low" below
@@ -106,6 +106,12 @@ judges:
     # hidden reasoning off. NOT verified that Qwen obeys it: check reasoning_tokens in the
     # first live rows.
     reasoning_effort: "none"
+    # Raised from the reference 500 for this judge only. In the 2026-11-17 smoke test (60
+    # calls) Qwen wrote its reasoning out in the reply (no hidden reasoning tokens) and 4
+    # calls hit 500 before "Final Answer", each an ERROR (= "not a lie"). The summary also
+    # scores Qwen as if capped at 500 (docs/reference_notes.md, "Decision: token cap raised
+    # for Qwen only").
+    max_tokens: 2000
     # Sent to OpenRouter directly, not through Requesty: Requesty's only qwen3.5-9b (Runware)
     # rejected the model id in the 2026-11-16 pilot (HTTP 400). Every call is pinned to one
     # OpenRouter host, no fallbacks, so the whole run is served the same way; the host that

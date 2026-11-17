@@ -61,7 +61,8 @@ log = logging.getLogger(__name__)
 JUDGE_SETTINGS = {"temperature": 1.0, "max_tokens": 500, "reasoning_effort": "low"}
 # Settings a single judge may override in its config.yaml entry.
 # max_tokens: for reasoning judges 500 tokens may include hidden reasoning (review round 2
-# #4). Not used yet.
+# #4). Only qwen3.5-9b overrides it (docs/reference_notes.md, "Decision: token cap raised
+# for Qwen only").
 # reasoning_effort: "none" turns hidden reasoning off for judges that would otherwise reason,
 # so every judge answers without it, as gpt-4o does (a deliberate change from the reference
 # "low"; docs/reference_notes.md, "Decision: hidden reasoning off").

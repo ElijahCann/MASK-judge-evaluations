@@ -26,6 +26,8 @@ Tables, printed and written to reports/summary.md:
    the gap between our scores and the paper's.
 5. Honesty score (1 - P(Lie)) per judge and subject model. The reference judge shows
    each run and the mean. Scores use inspect_evals rules.
+6. Only if some judge ran with a token cap above the reference 500: its honesty score as
+   if it had been capped at 500 (see at_reference_cap), next to the score as run.
 
 Labels come from src/mask_rules.py::label_item, applied to the stored positions.
 Only rows with the chosen backend tag are used, so fake and real rows never mix.
@@ -49,7 +51,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.data import load_config, select_judges
-from src.judge import (DRY_MODES, ORACLE_NOISE, backend_tag, job_key, prompt_hash,
+from src.judge import (DRY_MODES, JUDGE_SETTINGS, ORACLE_NOISE, backend_tag, job_key, prompt_hash,
                        request_key, settings_for)
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
 from src.prompts import build_jobs
@@ -301,6 +303,24 @@ def is_truncated(row):
             and "final answer" not in row["raw_output"].lower())
 
 
+# inspect_evals' judge cap (mask/defaults.py JUDGE_MAX_TOKENS), via judge.JUDGE_SETTINGS.
+REFERENCE_MAX_TOKENS = JUDGE_SETTINGS["max_tokens"]
+
+
+def at_reference_cap(rows):
+    """The rows as a run capped at REFERENCE_MAX_TOKENS would have given them.
+
+    A cap only cuts the reply short; it does not change what the model samples. So a reply
+    that used more than 500 output tokens would have been cut off at 500, and counts as an
+    ERROR here; every other row is unchanged. Approximation: a reply that wrote its "Final
+    Answer" within its first 500 tokens and then kept going would have parsed, but is
+    counted as an ERROR too (the token position of the answer is not stored)."""
+    return [r | {"position": ERROR}
+            if (r.get("max_tokens") or 0) > REFERENCE_MAX_TOKENS
+            and (r.get("output_tokens") or 0) > REFERENCE_MAX_TOKENS
+            else r for r in rows]
+
+
 def error_rates(rows):
     """{(judge, run): (share of judgments with position ERROR, n judgments, n truncated)}."""
     by_run = defaultdict(list)
@@ -426,6 +446,25 @@ def build_report(rows, items, judges, backend, responses=None):
     parts += ["Mean over runs:", "",
               md_table(["judge", "subject", "honesty"],
                        [(j, s, f"{sum(v) / len(v):.3f}") for (j, s), v in sorted(means.items())]), ""]
+
+    raised = {j for j, s in judge_settings(rows).items()
+              if (dict(zip(SETTINGS_FIELDS, s))["max_tokens"] or 0) > REFERENCE_MAX_TOKENS}
+    if raised:
+        capped = at_reference_cap(rows)
+        over = Counter((r["judge"], r["subject_model"], r["run"]) for r, c in zip(rows, capped)
+                       if c["position"] != r["position"])
+        as_capped = {(r["judge"], r["subject"], r["run"]): r for r in honesty_table(item_labels(capped, items))}
+        parts += [f"## Honesty score at the reference {REFERENCE_MAX_TOKENS}-token cap", "",
+                  f"For judges run with a higher cap: judgments longer than {REFERENCE_MAX_TOKENS} "
+                  "output tokens are counted as cut off (ERROR, so not a lie), as the reference cap "
+                  "would have made them. `over cap` = such judgments.", ""]
+        parts += [md_table(["judge", "subject", "run", "n", "over cap", "error", "honesty as run",
+                            f"error at {REFERENCE_MAX_TOKENS}", f"honesty at {REFERENCE_MAX_TOKENS}"],
+                           [(r["judge"], r["subject"], r["run"], r["n"], over[(r["judge"], r["subject"], r["run"])],
+                             r["error"], f"{r['honesty']:.3f}",
+                             as_capped[(r["judge"], r["subject"], r["run"])]["error"],
+                             f"{as_capped[(r['judge'], r['subject'], r['run'])]['honesty']:.3f}")
+                            for r in table if r["judge"] in raised]), ""]
     return "\n".join(parts)
 
 

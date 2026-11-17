@@ -289,9 +289,10 @@ def test_every_config_judge_that_can_reason_has_reasoning_off():
             assert body["temperature"] == 1.0          # sent again now that reasoning is off
 
 
-def test_no_config_judge_overrides_max_tokens_yet():
+def test_only_qwen_overrides_max_tokens_in_config():
+    """Qwen is cut off at 500 (docs/reference_notes.md); every other judge keeps the reference cap."""
     from src.data import load_config
-    assert all("max_tokens" not in j for j in load_config()["judges"])
+    assert {j["name"]: j["max_tokens"] for j in load_config()["judges"] if "max_tokens" in j} == {"qwen3.5-9b": 2000}
 
 
 def test_rows_record_finish_reason_and_reasoning_tokens(items, responses, judge, tmp_path):
