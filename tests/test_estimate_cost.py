@@ -54,6 +54,17 @@ def test_measured_output_tokens_replace_the_cap_for_judges_with_live_rows(tmp_pa
     assert measured_output_tokens(tmp_path / "missing.jsonl") == {}
 
 
+def test_measured_output_tokens_skip_rows_of_an_older_model_id(tmp_path):
+    import json
+    from src.estimate_cost import measured_output_tokens
+    path = tmp_path / "judgments.jsonl"
+    rows = [{"backend": "live", "judge": "gpt-4o", "model": "gpt-4o", "output_tokens": 300},
+            {"backend": "live", "judge": "gpt-4o", "model": "gpt-4o-2024-08-06", "output_tokens": 100}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert measured_output_tokens(path, models={"gpt-4o": "gpt-4o-2024-08-06"}) == {"gpt-4o": (100.0, 1)}
+    assert measured_output_tokens(path) == {"gpt-4o": (200.0, 2)}
+
+
 def test_table_splits_input_and_output_cost():
     from src.estimate_cost import format_table
     judge = {"name": "a", "runs": 2, "price_input_per_mtok": 2.0, "price_output_per_mtok": 10.0}

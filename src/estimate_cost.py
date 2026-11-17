@@ -62,10 +62,14 @@ def missing_prices(judge):
     return [k for k in ("price_input_per_mtok", "price_output_per_mtok") if judge.get(k) is None]
 
 
-def measured_output_tokens(path, backend="live"):
-    """{judge: (mean output_tokens per call, n rows)} over rows of `backend` that record usage."""
+def measured_output_tokens(path, backend="live", models=None):
+    """{judge: (mean output_tokens per call, n rows)} over rows of `backend` that record usage.
+    `models` ({judge: model id}, from config.yaml): only rows made with the judge's current
+    model id count, e.g. not the unpinned gpt-4o rows, which wrote longer replies."""
     seen = {}
     for r in read_jsonl(path) if Path(path).exists() else []:
+        if models is not None and r.get("model") != models.get(r["judge"]):
+            continue
         if r["backend"] == backend and r.get("output_tokens") is not None:
             seen.setdefault(r["judge"], []).append(r["output_tokens"])
     return {judge: (sum(v) / len(v), len(v)) for judge, v in seen.items()}
@@ -148,7 +152,8 @@ def main():
 
     count, method = get_counter()
     n_calls, in_tokens, per_config = count_prompts(items, responses, count)
-    measured = measured_output_tokens(args.judgments, backend_tag("live", 0)) if args.measured else {}
+    models = {j["name"]: j["model"] for j in judges}
+    measured = measured_output_tokens(args.judgments, backend_tag("live", 0), models) if args.measured else {}
     rows = estimate(judges, n_calls, in_tokens, args.output_tokens, cfg["judge_settings"], measured)
 
     assumed = args.output_tokens or "each judge's max_tokens cap"
