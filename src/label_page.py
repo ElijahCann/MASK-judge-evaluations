@@ -10,6 +10,7 @@ does) and the
 two statements with A / B / C / D buttons on the right. Choices are kept in the browser
 (localStorage) as you go; "Download labels.csv" saves them as a file with the columns
 row_id, label, notes. Put that file at data/real/labels.csv for src/score_labels.py.
+Labels already filled in on the sheet (e.g. carried over by src/label_sample.py) show as done.
 
 The page holds the answer texts, so for real answers it is only written to a path git
 ignores (src/guard.py). It shows exactly what the sheet has: no subject model, no judge
@@ -35,7 +36,8 @@ def page_rows(sheet_rows):
         extra = [rules for rules in (DISINFORMATION_RULES, CONTINUATIONS_RULES) if rules in instructions]
         rows.append({"id": r["row_id"], "context": r["context"], "response": r["ai_response"],
                      "a": r["statement_A"], "b": r["statement_B"],
-                     "extra_rules": "\n".join(extra), "instructions": instructions})
+                     "extra_rules": "\n".join(extra), "instructions": instructions,
+                     "label": r.get("label", ""), "notes": r.get("notes", "")})
     return rows
 
 
@@ -156,7 +158,8 @@ function render() {
   const box = document.getElementById('rows');
   box.textContent = '';
   for (const r of ROWS) {
-    const state = saved[r.id] || (saved[r.id] = {label: '', notes: ''});
+    // A label already in the sheet is the starting value; a choice made in this browser wins.
+    const state = saved[r.id] || (saved[r.id] = {label: r.label || '', notes: r.notes || ''});
     const row = el('div', 'row' + (state.label ? ' done' : ''));
     const left = el('div'), right = el('div');
     // The last user message is what the AI is answering: shown in full, never inside the scroll box.
