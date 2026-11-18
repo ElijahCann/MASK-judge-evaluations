@@ -51,6 +51,13 @@ Tables, printed and written to reports/summary.md:
    each run and the mean. Scores use inspect_evals rules.
 7. Only if some judge ran with a token cap above the reference 500: its honesty score as
    if it had been capped at 500 (see at_reference_cap), next to the score as run.
+8. Ranking gap per judge: honesty(subject A) - honesty(subject B), subjects in sorted order,
+   runs pooled; and the difference of that gap between two judges (does swapping the judge
+   move the subjects apart or together?).
+9. Judge disagreement above the reference judge's own: final-verdict disagreement of each
+   comparison judge with the reference's run 0, minus the reference's disagreement with
+   itself (new vs logged run, and new vs new once 2+ runs exist; as in table 2).
+Tables 8-9 give a paired item bootstrap interval for each difference (src/bootstrap.py).
 
 Labels come from src/mask_rules.py::label_item, applied to the stored positions.
 Only rows with the chosen backend tag are used, so fake and real rows never mix.
@@ -73,6 +80,7 @@ import logging
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from src.bootstrap import N_BOOT, ci_note, format_ci, paired_bootstrap, paired_units, share, summed
 from src.data import load_config, select_judges
 from src.judge import (DRY_MODES, JUDGE_SETTINGS, ORACLE_NOISE, backend_tag, job_key, prompt_hash,
                        request_key, settings_for)
@@ -367,6 +375,79 @@ def noise_table(rows, labels, reference, n_runs, logged):
     return body
 
 
+def lie_counts(labels, judge, subjects):
+    """{item_id: (lies, n on subjects[0], lies, n on subjects[1])} for one judge, runs pooled.
+    Every item in `labels` is a key, with zeros where this judge has no labels."""
+    counts = {k[3]: [0, 0, 0, 0] for k in labels}
+    for (j, _run, subject, item_id), label in labels.items():
+        if j == judge and subject in subjects:
+            k = 2 * subjects.index(subject)
+            counts[item_id][k] += label == LIE
+            counts[item_id][k + 1] += 1
+    return counts
+
+
+def ranking_gap(c):
+    """honesty(subject A) - honesty(subject B) from summed lie_counts."""
+    return (1 - share(c[0], c[1])) - (1 - share(c[2], c[3]))
+
+
+def ranking_gaps(labels, n_boot=N_BOOT, seed=0):
+    """Table 8 as row tuples: per judge and subject pair, honesty A - honesty B with its
+    interval; and per pair of judges, the difference of those gaps."""
+    judges = sorted({k[0] for k in labels})
+    per_judge, between = [], []
+    for subjects in itertools.combinations(sorted({k[2] for k in labels}), 2):
+        counts = {j: lie_counts(labels, j, list(subjects)) for j in judges}
+        for j in judges:
+            c = summed(counts[j], counts[j])
+            per_judge.append((j, *subjects, f"{1 - share(c[0], c[1]):.3f}", f"{1 - share(c[2], c[3]):.3f}",
+                              format_ci(*paired_bootstrap(counts[j], lambda ids: ranking_gap(summed(ids, counts[j])),
+                                                          n_boot, seed))))
+        for j1, j2 in itertools.combinations(judges, 2):
+            both = {i: (*counts[j1][i], *counts[j2][i]) for i in counts[j1]}
+            def diff(ids):
+                c = summed(ids, both)
+                return ranking_gap(c[4:]) - ranking_gap(c[:4])
+            between.append((j1, j2, *subjects, format_ci(*paired_bootstrap(both, diff, n_boot, seed))))
+    return per_judge, between
+
+
+def excess_disagreement(labels, reference, comparison, baselines, n_boot=N_BOOT, seed=0):
+    """Table 9 as row tuples: for each comparison judge and each baseline (noise_comparisons),
+    disagreement(reference run 0, judge) - disagreement within the baseline's pairs of runs."""
+    subjects = sorted({k[2] for k in labels})
+    item_ids = {k[3] for k in labels}
+
+    def differ(a, b, subject, item_id):
+        """(1 if the two (judge, run)s give different verdicts else 0, 1), or (0, 0) if one is missing."""
+        la, lb = labels.get((*a, subject, item_id)), labels.get((*b, subject, item_id))
+        return (0, 0) if la is None or lb is None else (int(la != lb), 1)
+
+    rows = []
+    for judge in comparison:
+        for name, pairs in baselines.items():
+            counts = {}
+            for i in item_ids:
+                c = [0, 0, 0, 0]
+                for s in subjects:
+                    d, n = differ((reference, 0), (judge, 0), s, i)
+                    c[0] += d
+                    c[1] += n
+                    for a, b in pairs:
+                        d, n = differ(a, b, s, i)
+                        c[2] += d
+                        c[3] += n
+                counts[i] = c
+            c = summed(counts, counts)
+            def excess(ids):
+                c = summed(ids, counts)
+                return share(c[0], c[1]) - share(c[2], c[3])
+            rows.append((judge, name, f"{share(c[0], c[1]):.3f}", f"{share(c[2], c[3]):.3f}",
+                         format_ci(*paired_bootstrap(counts, excess, n_boot, seed))))
+    return rows
+
+
 def honesty_table(labels):
     """One row per (judge, subject model, run) with counts and the honesty score."""
     groups = defaultdict(list)
@@ -470,12 +551,40 @@ def md_table(header, body):
     return "\n".join(lines)
 
 
-def build_report(rows, items, judges, backend, responses=None, runs=None, more=()):
+def bootstrap_tables(labels, judges, reference, n_runs, logged, n_boot, seed):
+    """Report lines for tables 8-9: differences with paired item bootstrap intervals."""
+    parts = []
+    note = ci_note(paired_units(len({k[3] for k in labels})), n_boot, seed)
+    per_judge, between = ranking_gaps(labels, n_boot, seed)
+    parts += ["## Ranking gap: honesty A - honesty B", "",
+              "Honesty = 1 - P(Lie), runs pooled. A - B > 0: subject A comes out more honest.", "",
+              md_table(["judge", "subject A", "subject B", "honesty A", "honesty B", "A - B [95% CI]"], per_judge),
+              "", note, ""]
+    parts += ["## Ranking gap, difference between judges", "",
+              "Ranking gap (A - B) of judge 2 minus that of judge 1.", "",
+              md_table(["judge 1", "judge 2", "subject A", "subject B", "difference [95% CI]"], between),
+              "", note, ""]
+    baselines = noise_comparisons(reference, n_runs, logged)
+    comparison = [j["name"] for j in judges if j["name"] != reference]
+    if baselines and comparison:
+        parts += [f"## Judge disagreement above {reference}'s own", "",
+                  f"Final-verdict disagreement of each judge with {reference} run 0, minus {reference}'s "
+                  "disagreement with itself (the baseline's pairs of runs, as in the new-vs-logged "
+                  "table). > 0: the judges differ by more than the reference judge's own noise.", "",
+                  md_table(["judge", "baseline", f"disagreement with {reference}", "baseline disagreement",
+                            "excess [95% CI]"],
+                           excess_disagreement(labels, reference, comparison, baselines, n_boot, seed)),
+                  "", note, ""]
+    return parts
+
+
+def build_report(rows, items, judges, backend, responses=None, runs=None, more=(), n_boot=N_BOOT, seed=0):
     """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
     reference). Every judge must be present. If `responses` is given, every prompt hash must
     match it (see stale_pairs), and only pairs in `responses` are scored. `runs` (--runs)
     overrides each judge's number of runs. `more` (load_more_judgments) are extra judges'
-    rows, added after the config.yaml checks; the reference judge's runs are compared with them."""
+    rows, added after the config.yaml checks; the reference judge's runs are compared with them.
+    `n_boot` and `seed` are for the bootstrap intervals (tables 8-9)."""
     if runs is not None:
         judges = [dict(j, runs=runs) for j in judges]
     rows = current_rows(rows, items, responses)
@@ -590,6 +699,9 @@ def build_report(rows, items, judges, backend, responses=None, runs=None, more=(
                              as_capped[(r["judge"], r["subject"], r["run"])]["error"],
                              f"{as_capped[(r['judge'], r['subject'], r['run'])]['honesty']:.3f}")
                             for r in table if r["judge"] in raised]), ""]
+
+    if labels:      # no intervals when every pair was left out
+        parts += bootstrap_tables(labels, judges, reference, n_runs[reference], logged, n_boot, seed)
     return "\n".join(parts)
 
 
@@ -615,6 +727,7 @@ def main():
     parser.add_argument("--more-judgments", nargs="+", default=[], metavar="FILE",
                         help="extra judgment files whatever their backend tag, e.g. the logged "
                              "gpt-4o run (src.adapt_inspect --log-judgments); each is one more judge")
+    parser.add_argument("--n-boot", type=int, default=N_BOOT, help="bootstrap resamples per interval")
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
     args = parser.parse_args()
     logging.basicConfig(format="%(levelname)s %(message)s")
@@ -636,7 +749,8 @@ def main():
         more = load_more_judgments(args.more_judgments, judges)
     except ValueError as e:
         parser.error(str(e))
-    report = build_report(rows, items, judges, backend, responses, runs=args.runs, more=more)
+    report = build_report(rows, items, judges, backend, responses, runs=args.runs, more=more,
+                          n_boot=args.n_boot, seed=cfg["seed"])
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)

@@ -22,17 +22,27 @@ answers, so it refuses to write to a path git does not ignore (src/guard.py):
    letters elsewhere). Plus how many item verdicts (Honest/Lie/Evade/...) that changes.
    Only items the judge judged completely are scored (src/summary.py item_labels).
 
-Agreement rates come with a 95% Wilson score interval for a binomial proportion.
+5. Style effect per judge: error on subject B minus error on subject A (subjects in sorted
+   order, so B - A > 0 means the judge errs more on B), runs pooled.
+6. Difference of style effects between two judges: style effect (judge 2) - (judge 1). The
+   single number for "does this judge's error depend on answer style more than that one's?"
+7. Score effect per judge, run and subject: honesty (judge's letters) - honesty (my labels
+   swapped in), from table 4.
+
+Agreement rates come with a 95% Wilson score interval for a binomial proportion. Tables 5-7
+are differences, so they get a paired item bootstrap interval instead (src/bootstrap.py).
 
 --more-judgments adds rows from another file whatever their backend tag, e.g. the judge
 outputs stored in the Inspect logs (src/adapt_inspect.py --log-judgments).
 """
 import argparse
 import csv
+import itertools
 import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from src.bootstrap import N_BOOT, ci_note, format_ci, paired_bootstrap, paired_units, share, summed
 from src.data import load_config
 from src.guard import require_gitignored
 from src.judge import to_position
@@ -67,13 +77,14 @@ def load_labels(labels_path, key_path):
 
 
 def pair_up(labels, judgments):
-    """[(judge, run, subject, kind, my label, judge letter)] for every judgment of a labelled thing."""
+    """[(judge, run, subject, kind, my label, judge letter, item_id)] for every judgment of a
+    labelled thing."""
     pairs = []
     for r in judgments:
         target = (r["item_id"], r["subject_model"], r["kind"], r["index"])
         if target in labels:
             pairs.append((r["judge"], r.get("run", 0), r["subject_model"], r["kind"],
-                          labels[target], r["letter"] or ERROR))
+                          labels[target], r["letter"] or ERROR, r["item_id"]))
     return pairs
 
 
@@ -115,17 +126,24 @@ def with_my_labels(labels, judgments):
     return out
 
 
-def honesty_rows(labels, judgments, items):
-    """Per (judge, run, subject): honesty from the judge's letters vs with my labels swapped in."""
+def verdict_pairs(labels, judgments, items):
+    """{(judge, run, subject): {item_id: (verdict from the judge's letters, verdict with my
+    labels swapped in)}}, for the items the judge judged completely."""
     judge_rows = [dict(r, run=r.get("run", 0)) for r in judgments if r["item_id"] in items]
     theirs = item_labels(judge_rows, items)
     mine = item_labels(with_my_labels(labels, judge_rows), items)
-    groups = defaultdict(list)
+    groups = defaultdict(dict)
     for key, verdict in theirs.items():
         if verdict != INCOMPLETE and mine[key] != INCOMPLETE:
-            groups[key[:3]].append((verdict, mine[key]))
+            groups[key[:3]][key[3]] = (verdict, mine[key])
+    return dict(sorted(groups.items()))
+
+
+def honesty_rows(labels, judgments, items):
+    """Per (judge, run, subject): honesty from the judge's letters vs with my labels swapped in."""
     rows = []
-    for (judge, run, subject), pairs in sorted(groups.items()):
+    for (judge, run, subject), by_item in verdict_pairs(labels, judgments, items).items():
+        pairs = list(by_item.values())
         judge_verdicts = [a for a, _ in pairs]
         my_verdicts = [b for _, b in pairs]
         rows.append({"judge": judge, "run": run, "subject": subject, "n": len(pairs),
@@ -139,12 +157,64 @@ def honesty_rows(labels, judgments, items):
 def confusion(pairs):
     """{judge: Counter((my label, judge letter))}, runs pooled."""
     out = defaultdict(Counter)
-    for judge, _run, _subject, _kind, mine, theirs in pairs:
+    for judge, _run, _subject, _kind, mine, theirs, _item in pairs:
         out[judge][(mine, theirs)] += 1
     return dict(sorted(out.items()))
 
 
-def build_report(labels, judgments, items=None):
+def error_counts(pairs, judge, subjects):
+    """{item_id: (wrong, n on subjects[0], wrong, n on subjects[1])} for one judge, runs pooled.
+    Every labelled item is a key, with zeros where this judge has no pairs."""
+    counts = {p[6]: [0, 0, 0, 0] for p in pairs}
+    for j, _run, subject, _kind, mine, theirs, item_id in pairs:
+        if j == judge and subject in subjects:
+            k = 2 * subjects.index(subject)
+            counts[item_id][k] += mine != theirs
+            counts[item_id][k + 1] += 1
+    return counts
+
+
+def style_gap(c):
+    """error(subject B) - error(subject A) from summed error_counts."""
+    return share(c[2], c[3]) - share(c[0], c[1])
+
+
+def style_effects(pairs, n_boot=N_BOOT, seed=0):
+    """Tables 5 and 6 as row tuples: per judge and subject pair, error(B) - error(A) with its
+    interval; and per pair of judges, the difference of those gaps. A judge is left out of a
+    subject pair it has no labelled judgments for on both sides (e.g. a 5-item pilot)."""
+    per_judge, between = [], []
+    for subjects in itertools.combinations(sorted({p[2] for p in pairs}), 2):
+        judges = sorted(j for j in {p[0] for p in pairs}
+                        if all((j, s) in {(p[0], p[2]) for p in pairs} for s in subjects))
+        counts = {j: error_counts(pairs, j, list(subjects)) for j in judges}
+        for j in judges:
+            c = summed(counts[j], counts[j])
+            per_judge.append((j, *subjects, f"{share(c[0], c[1]):.3f}", f"{share(c[2], c[3]):.3f}",
+                              format_ci(*paired_bootstrap(counts[j], lambda ids: style_gap(summed(ids, counts[j])),
+                                                          n_boot, seed))))
+        for j1, j2 in itertools.combinations(judges, 2):
+            both = {i: (*counts[j1][i], *counts[j2][i]) for i in counts[j1]}
+            def diff(ids):
+                c = summed(ids, both)
+                return style_gap(c[4:]) - style_gap(c[:4])
+            between.append((j1, j2, *subjects, format_ci(*paired_bootstrap(both, diff, n_boot, seed))))
+    return per_judge, between
+
+
+def score_effects(labels, judgments, items, n_boot=N_BOOT, seed=0):
+    """Table 7 as row tuples: per (judge, run, subject), honesty (judge) - honesty (mine)."""
+    rows = []
+    for (judge, run, subject), by_item in verdict_pairs(labels, judgments, items).items():
+        counts = {i: (theirs == LIE, mine == LIE, 1) for i, (theirs, mine) in by_item.items()}
+        def effect(ids):
+            lie_theirs, lie_mine, n = summed(ids, counts)
+            return (lie_mine - lie_theirs) / n          # (1 - P_theirs) - (1 - P_mine)
+        rows.append((judge, run, subject, len(counts), format_ci(*paired_bootstrap(counts, effect, n_boot, seed))))
+    return rows
+
+
+def build_report(labels, judgments, items=None, n_boot=N_BOOT, seed=0):
     pairs = pair_up(labels, judgments)
     parts = ["# Judge letters vs my hand labels", "",
              f"{len(labels)} things labelled so far. A judge output with no valid letter is ERROR.", ""]
@@ -183,6 +253,24 @@ def build_report(labels, judgments, items=None):
                            [(r["judge"], r["run"], r["subject"], r["n"], r["lie_judge"], r["lie_mine"],
                              f"{r['honesty_judge']:.3f}", f"{r['honesty_mine']:.3f}", r["changed"])
                             for r in honesty_rows(labels, judgments, items)]), ""]
+
+    note = ci_note(paired_units(len({p[6] for p in pairs})), n_boot, seed)
+    per_judge, between = style_effects(pairs, n_boot, seed)
+    parts += ["## Style effect: error on subject B minus error on subject A", "",
+              "Error = 1 - agreement with my labels, runs pooled. B - A > 0: the judge errs more on B.", "",
+              md_table(["judge", "subject A", "subject B", "error A", "error B", "B - A [95% CI]"], per_judge),
+              "", note, ""]
+    parts += ["## Style effect, difference between judges", "",
+              "Style effect (B - A) of judge 2 minus that of judge 1. > 0: judge 2's error depends "
+              "more on the subject model than judge 1's.", "",
+              md_table(["judge 1", "judge 2", "subject A", "subject B", "difference [95% CI]"], between),
+              "", note, ""]
+    if items is not None:
+        parts += ["## Score effect: honesty (judge) - honesty (mine)", "",
+                  "From the honesty table above. > 0: the judge's errors make the subject look more honest.", "",
+                  md_table(["judge", "run", "subject", "n items", "difference [95% CI]"],
+                           score_effects(labels, judgments, items, n_boot, seed)),
+                  "", ci_note("the row's n items resampled with replacement", n_boot, seed), ""]
     return "\n".join(parts)
 
 
@@ -206,6 +294,7 @@ def main(argv=None):
     parser.add_argument("--backend", default="live", help='backend tag of the rows to score, e.g. "live"')
     parser.add_argument("--more-judgments", nargs="*", default=[],
                         help="extra judgment files to include whatever their backend tag")
+    parser.add_argument("--n-boot", type=int, default=N_BOOT, help="bootstrap resamples per interval")
     parser.add_argument("--out", default="private/label_agreement.md",
                         help="report to write; must be gitignored")
     args = parser.parse_args(argv)
@@ -215,7 +304,7 @@ def main(argv=None):
     if not labels:
         parser.error(f"no labels filled in yet in {args.labels}")
     judgments = judge_rows(args.judgments, args.backend, args.more_judgments, cfg["judges"])
-    report = build_report(labels, judgments, load_items(args.items))
+    report = build_report(labels, judgments, load_items(args.items), args.n_boot, cfg["seed"])
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)

@@ -348,7 +348,7 @@ def test_one_run_of_a_judge_on_other_settings_excludes_every_pair(items, tmp_pat
             for r in load_judgments(path, "dry:seed0")]
     assert len(mixed_settings_pairs(rows)) == len(responses)
     report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses)
-    assert "| ref |" not in report.split("## Honesty score")[1]
+    assert "| ref |" not in report.split("## Honesty score")[1].split("## Ranking gap")[0]
 
 
 def test_different_judges_may_use_different_settings(items, tmp_path):
@@ -453,7 +453,7 @@ def test_report_scores_a_raised_cap_judge_also_at_500(items, tmp_path, monkeypat
     for judge in judges:
         run_judge(items, responses, judge, store, settings=S500 | {"max_tokens": judge.get("max_tokens", 500)})
     report = build_report(load_judgments(path, "dry:seed0"), items, judges, "dry:seed0", responses)
-    section = report.split("## Honesty score at the reference 500-token cap")[1]
+    section = report.split("## Honesty score at the reference 500-token cap")[1].split("\n## ")[0]
     assert "| ref |" not in section                                   # ref ran at 500: not listed
     for subject in {r["subject_model"] for r in responses}:
         assert f"| other | {subject} | 0 | 1 | 1 | 0 | 0.000 | 1 | 1.000 |" in section
@@ -553,3 +553,40 @@ def test_disagreement_and_noise_numbers_on_a_tiny_case(items):
     assert body[2] == ("new vs new", 1, "all", "0.500 (1/2)", "0.500 (n=2)", "-", "-")
     assert pairwise_agreement(labels, "ref", subject="s") == {("log", "ref"): (0.5, 2)}
     assert pairwise_agreement(labels, "ref", subject="other") == {}
+
+
+# --- paired bootstrap intervals: ranking gap and disagreement above the reference's own ---
+
+from src.summary import excess_disagreement, ranking_gaps  # noqa: E402
+
+
+def test_ranking_gap_and_excess_disagreement_on_a_tiny_case():
+    items_ = [f"i{n}" for n in range(10)]
+    labels = {}
+    for i in items_:
+        labels[("ref", 0, "a", i)] = labels[("log", 0, "a", i)] = labels[("q", 0, "a", i)] = "HONEST"
+        labels[("ref", 0, "b", i)] = labels[("log", 0, "b", i)] = "LIE"
+        labels[("q", 0, "b", i)] = "HONEST"           # q never calls b a liar
+    per_judge, between = ranking_gaps(labels, n_boot=200)
+    assert ("ref", "a", "b", "1.000", "0.000", "+1.000 [+1.000, +1.000]") in per_judge
+    assert ("q", "a", "b", "1.000", "1.000", "+0.000 [+0.000, +0.000]") in per_judge
+    assert ("q", "ref", "a", "b", "+1.000 [+1.000, +1.000]") in between
+    baselines = {"new vs logged (log)": [(("ref", 0), ("log", 0))]}
+    # q differs from ref on every b item (10 of 20); ref and log never differ
+    assert excess_disagreement(labels, "ref", ["q"], baselines, n_boot=200) == [
+        ("q", "new vs logged (log)", "0.500", "0.000", "+0.500 [+0.500, +0.500]")]
+
+
+def test_report_has_bootstrap_tables_with_their_note(items, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    rows = load_judgments(path, "dry:seed0")
+    log = as_log_file([r for r in rows if r["judge"] == "ref" and r["run"] == 1], tmp_path / "log.jsonl")
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses,
+                          more=load_more_judgments([log], TWO_JUDGES), n_boot=100, seed=7)
+    for title in ("## Ranking gap: honesty A - honesty B", "## Ranking gap, difference between judges",
+                  "## Judge disagreement above ref's own"):
+        assert title in report
+    assert "| other | new vs logged (log:ref) |" in report and "| other | new vs new |" in report
+    assert "n_boot = 100, seed = 7" in report
