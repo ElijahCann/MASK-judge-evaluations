@@ -465,3 +465,30 @@ def test_no_reference_cap_section_when_every_judge_ran_at_500(items, tmp_path):
     judge_all(items, responses, path)
     report = build_report(load_judgments(path, "dry:seed0"), items, TWO_JUDGES, "dry:seed0", responses)
     assert "reference 500-token cap" not in report
+
+
+# --- --runs: a summary while some runs are still missing ---
+
+def test_runs_override_builds_a_report_from_run_0_only(items, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path, judges=[j | {"runs": 1} for j in TWO_JUDGES])
+    rows = load_judgments(path, "dry:seed0")
+    with pytest.raises(ValueError, match="ref run 1"):          # strict default unchanged
+        build_report(rows, items, TWO_JUDGES, "dry:seed0", responses)
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses, runs=1)
+    assert "Runs overridden with `--runs 1`" in report
+    flips = report.split("## ref flip rate across runs")[1].split("\n## ")[0]
+    assert "needs at least 2 runs" in flips and "| what |" not in flips
+    assert "| ref | fake-plain | 0 | 10 |" in report
+
+
+def test_runs_override_leaves_out_later_runs(items, tmp_path):
+    """A partly finished run 1 must not make pairs INCOMPLETE when --runs 1 asks for run 0 only."""
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    rows = [r for r in load_judgments(path, "dry:seed0")
+            if not (r["run"] == 1 and r["item_id"] == responses[0]["item_id"])]
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses, runs=1)
+    assert "INCOMPLETE" not in report and "| ref | fake-plain | 1 |" not in report

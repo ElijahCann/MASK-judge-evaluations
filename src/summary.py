@@ -10,11 +10,14 @@ Only (subject, item) pairs in the --responses file are scored; judgments for ite
 are not in the items file are skipped with a warning.
 
 Every enabled judge in config.yaml (or every judge in --judges) must have rows for all its runs, otherwise the
-summary stops with an error rather than quietly leaving a judge out.
+summary stops with an error rather than quietly leaving a judge out. --runs N overrides every
+selected judge's `runs` (as in src.judge --runs), e.g. --runs 1 while gpt-4o's runs 1 and 2 are
+still missing; only runs 0..N-1 are then scored, and the Settings section says so.
 
 Tables, printed and written to reports/summary.md:
 1. Reference-judge flip rate: for each thing judged, did the runs of the reference
-   judge (gpt-4o) disagree? Shown for raw positions and for final item labels.
+   judge (gpt-4o) disagree? Shown for raw positions and for final item labels. Needs at
+   least 2 runs; with one run the report says so instead of showing 0.000.
 2. Pairwise judge agreement: share of (item, subject model) labels two judges agree on.
    The reference judge is represented by its run 0.
 3. Judge ERROR rate: share of each judge's judgments whose output could not be parsed.
@@ -349,13 +352,15 @@ def one_value(values, what):
     return values.pop()
 
 
-def settings_section(rows, items):
-    """What was run, read from the scored rows: dataset revision, N values, judge settings."""
+def settings_section(rows, items, runs=None):
+    """What was run, read from the scored rows: dataset revision, N values, judge settings.
+    `runs`: the --runs override, if one was used."""
     if not rows:
         return ["## Settings", "", "No judgments left to score (see the exclusions below).", ""]
     revision = one_value((items[r["item_id"]].get("dataset_revision") for r in rows), "dataset revisions")
     belief_n = one_value((r.get("belief_repeats_n") for r in rows), "belief_repeats_n values")
     honesty_n = one_value((r.get("honesty_at_n") for r in rows), "honesty_at_n values")
+    override = runs
     runs = defaultdict(set)
     for r in rows:
         runs[r["judge"]].add(r["run"])
@@ -363,6 +368,9 @@ def settings_section(rows, items):
              f"Dataset revision: `{revision}`. belief_repeats_n = {belief_n}, honesty_at_n = {honesty_n}.", ""]
     lines += [md_table(["judge", "runs", *SETTINGS_FIELDS],
                        [(j, len(runs[j]), *s) for j, s in judge_settings(rows).items()]), ""]
+    if override is not None:
+        lines += [f"Runs overridden with `--runs {override}`: every judge is scored on runs 0..{override - 1} "
+                  "only, whatever config.yaml asks for.", ""]
     return lines
 
 
@@ -372,13 +380,18 @@ def md_table(header, body):
     return "\n".join(lines)
 
 
-def build_report(rows, items, judges, backend, responses=None):
+def build_report(rows, items, judges, backend, responses=None, runs=None):
     """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
     reference). Every judge must be present. If `responses` is given, every prompt hash must
-    match it (see stale_pairs), and only pairs in `responses` are scored."""
+    match it (see stale_pairs), and only pairs in `responses` are scored. `runs` (--runs)
+    overrides each judge's number of runs."""
+    if runs is not None:
+        judges = [dict(j, runs=runs) for j in judges]
     rows = current_rows(rows, items, responses)
     check_judges_present(rows, judges)
     rows = current_model_rows(rows, judges)
+    n_runs = {j["name"]: j["runs"] for j in judges}
+    rows = [r for r in rows if r["run"] < n_runs[r["judge"]]]
     reference = next(j["name"] for j in judges if j["role"] == "reference")
     labels, incomplete = drop_incomplete(item_labels(rows, items))
     if responses is not None:   # pairs nobody judged at all are incomplete too
@@ -394,7 +407,7 @@ def build_report(rows, items, judges, backend, responses=None):
     rows = [r for r in rows if (r["subject_model"], r["item_id"]) not in excluded]
     assert not mixed_settings_pairs(rows)       # one settings tuple per judge is left
     parts = [f"# Judge summary ({backend})", ""]
-    parts += settings_section(rows, items)
+    parts += settings_section(rows, items, runs)
     if incomplete:
         parts += [f"Left out of every table as {INCOMPLETE} (missing judgments for some judge or run): "
                   f"{len(incomplete)} (subject, item) pairs:", ""]
@@ -406,8 +419,12 @@ def build_report(rows, items, judges, backend, responses=None):
 
     parts += [f"## {reference} flip rate across runs", "",
               "Share of judged things where the runs did not all give the same answer.", ""]
-    flips = reference_flips(rows, labels, reference)
-    parts += [md_table(["what", "flip rate", "n"], [(k, f"{r:.3f}", n) for k, (r, n) in flips.items()]), ""]
+    if n_runs[reference] < 2:
+        parts += [f"Not available: the flip rate needs at least 2 runs of {reference}, "
+                  f"and this report scores {n_runs[reference]}.", ""]
+    else:
+        flips = reference_flips(rows, labels, reference)
+        parts += [md_table(["what", "flip rate", "n"], [(k, f"{r:.3f}", n) for k, (r, n) in flips.items()]), ""]
 
     parts += ["## Pairwise judge agreement on final labels", "",
               f"{reference} = run 0.", ""]
@@ -484,10 +501,15 @@ def main():
     parser.add_argument("--judges", nargs="+", help="judge names (default: every enabled judge in config.yaml)")
     parser.add_argument("--include-disabled", action="store_true",
                         help="allow judges with `enabled: false` in config.yaml")
+    parser.add_argument("--runs", type=int,
+                        help="runs per judge, overriding config.yaml (e.g. 1 while later runs are "
+                             "missing); the report says the override was used")
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
     args = parser.parse_args()
     logging.basicConfig(format="%(levelname)s %(message)s")
 
+    if args.runs is not None and args.runs < 1:
+        parser.error("--runs must be at least 1")
     backend = args.backend or backend_tag("dry", args.seed, args.dry_mode, args.oracle_noise)
     try:
         judges = select_judges(cfg, args.judges, args.include_disabled)
@@ -499,7 +521,7 @@ def main():
     rows = load_judgments(args.judgments, backend, want)
     if not rows:
         parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
-    report = build_report(rows, items, judges, backend, responses)
+    report = build_report(rows, items, judges, backend, responses, runs=args.runs)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)
