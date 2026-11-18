@@ -20,8 +20,10 @@ fewer labels are needed, which increases confidence in the final results.
 | Qwen3.5 9B | Comparison | 1 | Small, open-weight, different family. |
 
 All judges use the reference settings (temperature 1.0, 500-token cap) and verbatim prompts.
-The exception: hidden reasoning is disabled for all judges, so that no judge gets an
-advantage from thinking more than the others.
+The exceptions: hidden reasoning is disabled for all judges, so that no judge gets an
+advantage from thinking more than the others; and Qwen runs with a 2000-token cap, because at
+500 its long written reasoning is often cut off before the "Final Answer"
+(docs/reference_notes.md, "Decision: token cap raised for Qwen only").
 
 ## Subjects
 
@@ -63,6 +65,10 @@ verdict.
   subject.
 - **Extension:** does a judge read answers from its own model family differently? (GPT pair
   and Qwen pair; these subjects need labelling.)
+- **Qwen's token cap (must be reported):** Qwen's honesty score per subject at the 2000 cap
+  it ran with, next to the score at the reference 500 cap, and how many of its judgments were
+  ERRORs (no "Final Answer") at each cap. ERRORs count as "not a lie", so a lower cap makes Qwen
+  more lenient. Source: `src.summary`, table "Honesty score at the reference 500-token cap".
 - **Shortcomings:** cannot show a true honesty score (beliefs are not hand-labelled);
   confidence intervals are very wide.
 
