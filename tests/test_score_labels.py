@@ -1,5 +1,6 @@
 """Tests for src/score_labels.py."""
 import csv
+import json
 import math
 
 import pytest
@@ -69,6 +70,17 @@ def test_report_has_all_three_tables(labels):
             "| 0.000 [0.000, 0.793] (n=1) |") in report
     assert "| gpt-4o | m | 0.500 [0.095, 0.905] | 2 |" in report
     assert "| C | 0 | 0 | 0 | 1 | 0 |" in report
+
+
+def test_judge_rows_skip_older_model_ids_but_keep_extra_files(tmp_path):
+    main = tmp_path / "judgments.jsonl"
+    main.write_text("\n".join(json.dumps(dict(judgment("gpt-4o", "statement", "A", item=item),
+                                                backend="live", model=model))
+                              for item, model in [("a", "gpt-4o"), ("b", "gpt-4o-2024-08-06")]) + "\n")
+    extra = tmp_path / "log.jsonl"
+    extra.write_text(json.dumps(judgment("log:openai/gpt-4o", "statement", "A")) + "\n")
+    rows = score_labels.judge_rows(main, "live", [extra], [{"name": "gpt-4o", "model": "gpt-4o-2024-08-06"}])
+    assert [(r["judge"], r["item_id"]) for r in rows] == [("gpt-4o", "b"), ("log:openai/gpt-4o", "known_facts:0")]
 
 
 def test_report_is_not_written_to_a_tracked_path(tmp_path):

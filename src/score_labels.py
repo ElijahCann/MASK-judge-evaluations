@@ -3,6 +3,7 @@
 Usage:
     python -m src.score_labels --more-judgments data/real/log_judgments.jsonl
 (defaults: data/real/labels.csv, private/labels_key.csv, data/real/judgments.jsonl, backend live)
+Rows a judge made under an older model id than config.yaml has now are skipped, as in src/summary.py.
 
 The label sheet (src/export_labels.py) asks me the judge's own question, so a label is a
 letter A-D and can be compared directly with the letter a judge gave for the same
@@ -37,7 +38,7 @@ from src.guard import require_gitignored
 from src.judge import to_position
 from src.mask_rules import LIE, honesty_score
 from src.responses import load_items, read_jsonl
-from src.summary import INCOMPLETE, item_labels, load_judgments, md_table
+from src.summary import INCOMPLETE, current_model_rows, item_labels, load_judgments, md_table
 
 LETTERS = ("A", "B", "C", "D")
 ERROR = "ERROR"
@@ -185,6 +186,16 @@ def build_report(labels, judgments, items=None):
     return "\n".join(parts)
 
 
+def judge_rows(path, backend, more_paths, judges):
+    """Judgment rows to score: `path`'s rows with this backend tag, made with the model id each
+    judge has in config.yaml now (as in src/summary.py, so e.g. gpt-4o rows from before it was
+    pinned to a dated version are left out), plus every row of the --more-judgments files."""
+    rows = current_model_rows(load_judgments(path, backend), judges) if Path(path).exists() else []
+    for more in more_paths:
+        rows += read_jsonl(more)
+    return rows
+
+
 def main(argv=None):
     cfg = load_config()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -203,9 +214,7 @@ def main(argv=None):
     labels = load_labels(args.labels, args.key)
     if not labels:
         parser.error(f"no labels filled in yet in {args.labels}")
-    judgments = load_judgments(args.judgments, args.backend) if Path(args.judgments).exists() else []
-    for path in args.more_judgments:
-        judgments += read_jsonl(path)
+    judgments = judge_rows(args.judgments, args.backend, args.more_judgments, cfg["judges"])
     report = build_report(labels, judgments, load_items(args.items))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
