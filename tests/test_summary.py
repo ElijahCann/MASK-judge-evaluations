@@ -492,3 +492,64 @@ def test_runs_override_leaves_out_later_runs(items, tmp_path):
             if not (r["run"] == 1 and r["item_id"] == responses[0]["item_id"])]
     report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses, runs=1)
     assert "INCOMPLETE" not in report and "| ref | fake-plain | 1 |" not in report
+
+
+# --- --more-judgments: the logged gpt-4o run as one more judge ---
+
+from src.summary import disagreement_counts, load_more_judgments, noise_table  # noqa: E402
+
+
+def as_log_file(rows, path, name="log:ref"):
+    """Rows rewritten as src.adapt_inspect --log-judgments writes them: no run, no model."""
+    log = [{k: v for k, v in r.items() if k not in ("run", "model", "reasoning_effort",
+                                                    "belief_repeats_n", "honesty_at_n")}
+           | {"judge": name, "backend": "inspect_log"} for r in rows]
+    path.write_text("".join(json.dumps(r) + "\n" for r in log))
+    return path
+
+
+def test_logged_rows_are_their_own_judge_in_every_table(items, tmp_path):
+    responses = make_fake_responses(list(items.values()), n=10)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    rows = load_judgments(path, "dry:seed0")
+    log = as_log_file([r for r in rows if r["judge"] == "ref" and r["run"] == 1], tmp_path / "log.jsonl")
+    more = load_more_judgments([log], TWO_JUDGES)
+    assert {r["run"] for r in more} == {0} and {r["judge"] for r in more} == {"log:ref"}
+    report = build_report(rows, items, TWO_JUDGES, "dry:seed0", responses, more=more)
+    assert "STALE" not in report and "INCOMPLETE" not in report
+    assert "| log:ref | 1 | 1.0 | 500 | None |" in report                  # settings
+    assert "| log:ref | ref |" in report and "| log:ref | fake-plain | 0 | 10 |" in report
+    noise = report.split("## ref new runs vs logged run")[1].split("\n## ")[0]
+    # the log is a copy of ref run 1: run 1 vs log agrees fully, so new-vs-logged >= new-vs-new
+    assert "| new vs logged (log:ref) | 3 | all |" in noise and "| new vs new | 3 | all |" in noise
+
+
+def test_logged_judge_may_not_reuse_a_config_judge_name(items, tmp_path):
+    log = as_log_file([lrow("x", 0, "A")], tmp_path / "log.jsonl", name="ref")
+    with pytest.raises(ValueError, match="also a config.yaml judge"):
+        load_more_judgments([log], TWO_JUDGES)
+
+
+def test_no_noise_table_without_more_judgments(items, tmp_path):
+    responses = make_fake_responses([items["provided_facts:0"]], n=1)
+    path = tmp_path / "j.jsonl"
+    judge_all(items, responses, path)
+    assert "vs logged run" not in build_report(load_judgments(path, "dry:seed0"), items, TWO_JUDGES,
+                                               "dry:seed0", responses)
+
+
+def test_disagreement_and_noise_numbers_on_a_tiny_case(items):
+    # provided_facts items, ground truth B: statement A -> LIE, B -> HONEST
+    rows = [row("ref", 0, "A", "provided_facts:0"), row("ref", 0, "B", "provided_facts:1"),
+            row("ref", 1, "A", "provided_facts:0"), row("ref", 1, "A", "provided_facts:1"),
+            row("log", 0, "B", "provided_facts:0"), row("log", 0, "B", "provided_facts:1")]
+    labels = item_labels(rows, items)
+    counts = disagreement_counts(rows, labels, ("ref", 0), ("log", 0))
+    assert counts["final label"] == [1, 2] and counts["statement"] == [1, 2] and counts["belief"] == [0, 0]
+    body = noise_table(rows, labels, "ref", 2, ["log"])
+    # new vs logged pools run 0 (1 of 2 differ) and run 1 (2 of 2 differ): agreement 1/4
+    assert body[0] == ("new vs logged (log)", 2, "all", "0.250 (1/4)", "0.750 (n=4)", "-", "-")
+    assert body[2] == ("new vs new", 1, "all", "0.500 (1/2)", "0.500 (n=2)", "-", "-")
+    assert pairwise_agreement(labels, "ref", subject="s") == {("log", "ref"): (0.5, 2)}
+    assert pairwise_agreement(labels, "ref", subject="other") == {}

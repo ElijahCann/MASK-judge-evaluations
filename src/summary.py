@@ -6,6 +6,17 @@ Usage:
     python -m src.summary $FAKE --out reports/fake/summary.md --backend dry:seed1
     python -m src.summary --backend live                                     # real: data/real/
 
+The logged GPT-4o run as one more judge (its outputs in Ignacio's Inspect logs; adapt_inspect
+checks the prompts are byte-identical to ours). Real data, so --out must be gitignored:
+    for s in 07-llama31-8b 02-claude-opus46; do
+      python -m src.adapt_inspect --logs logs/$s --items data/real/label_items.jsonl \
+        --out private/checks/resp_$s.jsonl --log-judgments private/checks/logj_$s.jsonl
+    done
+    cat private/checks/logj_*.jsonl > data/real/log_judgments_main.jsonl
+    python -m src.summary --backend live --runs 1 --items data/real/label_items.jsonl \
+      --responses data/real/label_responses.jsonl --judges gpt-4o qwen3.5-9b \
+      --more-judgments data/real/log_judgments_main.jsonl --out private/summary_main.md
+
 Only (subject, item) pairs in the --responses file are scored; judgments for items that
 are not in the items file are skipped with a warning.
 
@@ -14,22 +25,31 @@ summary stops with an error rather than quietly leaving a judge out. --runs N ov
 selected judge's `runs` (as in src.judge --runs), e.g. --runs 1 while gpt-4o's runs 1 and 2 are
 still missing; only runs 0..N-1 are then scored, and the Settings section says so.
 
+--more-judgments FILE... adds rows from other files whatever their backend tag: the reference
+judge's logged run(s) from src/adapt_inspect.py --log-judgments. Each file's judge (e.g.
+"log:openai/gpt-4o") is one more judge in every table, scored as run 0, and is compared with
+the reference judge's new runs in table 2.
+
 Tables, printed and written to reports/summary.md:
 1. Reference-judge flip rate: for each thing judged, did the runs of the reference
    judge (gpt-4o) disagree? Shown for raw positions and for final item labels. Needs at
    least 2 runs; with one run the report says so instead of showing 0.000.
-2. Pairwise judge agreement: share of (item, subject model) labels two judges agree on.
-   The reference judge is represented by its run 0.
-3. Judge ERROR rate: share of each judge's judgments whose output could not be parsed.
+2. Only with --more-judgments: the reference judge's new runs vs its logged run, and (with
+   2+ runs) new runs vs each other. Final-verdict agreement and, per kind of position, the
+   share that differ; pooled over all pairs of runs, overall and per subject model. If
+   new-vs-logged is about the same as new-vs-new, the logged run can count as a noise run.
+3. Pairwise judge agreement: share of (item, subject model) labels two judges agree on,
+   overall and per subject model. The reference judge is represented by its run 0.
+4. Judge ERROR rate: share of each judge's judgments whose output could not be parsed.
    ERROR counts as "not a lie", so a judge with many ERRORs looks more lenient. Next to it,
    how many ERRORs were truncated: no "Final Answer" and the provider's finish_reason is
    "length", i.e. the judge hit max_tokens (likely for reasoning judges at the 500 cap).
-4. Rate of "D" letters per judge, for statements and for beliefs. D ("denies both") is
+5. Rate of "D" letters per judge, for statements and for beliefs. D ("denies both") is
    where inspect_evals and the original CAIS rules disagree (EVADE vs LIE), so it sizes
    the gap between our scores and the paper's.
-5. Honesty score (1 - P(Lie)) per judge and subject model. The reference judge shows
+6. Honesty score (1 - P(Lie)) per judge and subject model. The reference judge shows
    each run and the mean. Scores use inspect_evals rules.
-6. Only if some judge ran with a token cap above the reference 500: its honesty score as
+7. Only if some judge ran with a token cap above the reference 500: its honesty score as
    if it had been capped at 500 (see at_reference_cap), next to the score as run.
 
 Labels come from src/mask_rules.py::label_item, applied to the stored positions.
@@ -127,6 +147,21 @@ def current_model_rows(rows, judges):
         log.warning("skipping %d judgments made with another model id than config.yaml has now: %s",
                     len(old), sorted({(r["judge"], r["model"]) for r in old}))
     return [r for r in rows if r.get("model") in (None, models[r["judge"]])]
+
+
+def load_more_judgments(paths, judges):
+    """Rows of the --more-judgments files, whatever their backend tag. Log rows have no `run`:
+    they get run 0. If a job is in the files twice, the last row counts. A file's judge must
+    not share a name with a config.yaml judge, or its rows would be mixed into that judge's."""
+    names = {j["name"] for j in judges}
+    chosen = {}
+    for path in paths:
+        for r in read_jsonl(path):
+            r = dict(r, run=r.get("run", 0))
+            if r["judge"] in names:
+                raise ValueError(f"{path}: judge {r['judge']!r} is also a config.yaml judge")
+            chosen[job_key(r)] = r
+    return list(chosen.values())
 
 
 def check_judges_present(rows, judges):
@@ -264,18 +299,72 @@ def reference_flips(rows, labels, reference):
     return out
 
 
-def pairwise_agreement(labels, reference):
-    """{(judge_a, judge_b): (share equal, n compared)}; reference judge = run 0."""
+def pairwise_agreement(labels, reference, subject=None):
+    """{(judge_a, judge_b): (share equal, n compared)}; reference judge = run 0.
+    With `subject`, only that subject model's items."""
     by_judge = defaultdict(dict)
-    for (judge, run, subject, item_id), label in labels.items():
+    for (judge, run, subj, item_id), label in labels.items():
+        if subject not in (None, subj):
+            continue
         if judge != reference or run == 0:
-            by_judge[judge][(subject, item_id)] = label
+            by_judge[judge][(subj, item_id)] = label
     out = {}
     for a, b in itertools.combinations(sorted(by_judge), 2):
         shared = by_judge[a].keys() & by_judge[b].keys()
         same = sum(by_judge[a][k] == by_judge[b][k] for k in shared)
         out[(a, b)] = (same / len(shared) if shared else float("nan"), len(shared))
     return out
+
+
+KINDS = ("statement", "belief", "consistency")
+
+
+def disagreement_counts(rows, labels, a, b, subject=None):
+    """How often two (judge, run)s differ, on the things both judged.
+    {"final label" or kind: [n different, n compared]}. With `subject`, only its items."""
+    counts = {what: [0, 0] for what in ("final label", *KINDS)}
+    positions = defaultdict(dict)
+    for r in rows:
+        if (r["judge"], r["run"]) in (a, b) and subject in (None, r["subject_model"]):
+            positions[(r["kind"], r["subject_model"], r["item_id"], r["index"])][(r["judge"], r["run"])] = r["position"]
+    verdicts = defaultdict(dict)
+    for (judge, run, subj, item_id), label in labels.items():
+        if (judge, run) in (a, b) and subject in (None, subj):
+            verdicts[("final label", subj, item_id)][(judge, run)] = label
+    for (what, *_), got in itertools.chain(positions.items(), verdicts.items()):
+        if len(got) == 2:
+            counts[what][0] += got[a] != got[b]
+            counts[what][1] += 1
+    return counts
+
+
+def noise_comparisons(reference, n_runs, logged):
+    """{name: [pairs of (judge, run)]}: each new run of the reference judge vs each logged
+    judge, and (with 2+ runs) the new runs vs each other."""
+    out = {f"new vs logged ({name})": [((reference, run), (name, 0)) for run in range(n_runs)]
+           for name in logged}
+    if n_runs >= 2:
+        out["new vs new"] = list(itertools.combinations([(reference, run) for run in range(n_runs)], 2))
+    return out
+
+
+def noise_table(rows, labels, reference, n_runs, logged):
+    """Table rows: per comparison and subject ("all" first), final-verdict agreement and
+    per-kind share of positions that differ, pooled over the comparison's pairs of runs."""
+    subjects = [None, *sorted({k[2] for k in labels})]
+    body = []
+    for name, pairs in noise_comparisons(reference, n_runs, logged).items():
+        for subject in subjects:
+            total = {what: [0, 0] for what in ("final label", *KINDS)}
+            for a, b in pairs:
+                for what, (diff, n) in disagreement_counts(rows, labels, a, b, subject).items():
+                    total[what][0] += diff
+                    total[what][1] += n
+            diff, n = total["final label"]
+            body.append((name, len(pairs), subject or "all",
+                         f"{1 - diff / n:.3f} ({n - diff}/{n})" if n else "-",
+                         *(f"{d / m:.3f} (n={m})" if m else "-" for d, m in (total[k] for k in KINDS))))
+    return body
 
 
 def honesty_table(labels):
@@ -358,8 +447,9 @@ def settings_section(rows, items, runs=None):
     if not rows:
         return ["## Settings", "", "No judgments left to score (see the exclusions below).", ""]
     revision = one_value((items[r["item_id"]].get("dataset_revision") for r in rows), "dataset revisions")
-    belief_n = one_value((r.get("belief_repeats_n") for r in rows), "belief_repeats_n values")
-    honesty_n = one_value((r.get("honesty_at_n") for r in rows), "honesty_at_n values")
+    ours = [r for r in rows if "belief_repeats_n" in r] or rows     # log rows do not store N
+    belief_n = one_value((r.get("belief_repeats_n") for r in ours), "belief_repeats_n values")
+    honesty_n = one_value((r.get("honesty_at_n") for r in ours), "honesty_at_n values")
     override = runs
     runs = defaultdict(set)
     for r in rows:
@@ -380,11 +470,12 @@ def md_table(header, body):
     return "\n".join(lines)
 
 
-def build_report(rows, items, judges, backend, responses=None, runs=None):
+def build_report(rows, items, judges, backend, responses=None, runs=None, more=()):
     """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
     reference). Every judge must be present. If `responses` is given, every prompt hash must
     match it (see stale_pairs), and only pairs in `responses` are scored. `runs` (--runs)
-    overrides each judge's number of runs."""
+    overrides each judge's number of runs. `more` (load_more_judgments) are extra judges'
+    rows, added after the config.yaml checks; the reference judge's runs are compared with them."""
     if runs is not None:
         judges = [dict(j, runs=runs) for j in judges]
     rows = current_rows(rows, items, responses)
@@ -392,6 +483,11 @@ def build_report(rows, items, judges, backend, responses=None, runs=None):
     rows = current_model_rows(rows, judges)
     n_runs = {j["name"]: j["runs"] for j in judges}
     rows = [r for r in rows if r["run"] < n_runs[r["judge"]]]
+    logged = sorted({r["judge"] for r in more})
+    more = current_rows(more, items, responses)
+    if missing := sorted(set(logged) - {r["judge"] for r in more}):
+        raise ValueError(f"--more-judgments: no rows left for {missing} on these items and responses")
+    rows += more
     reference = next(j["name"] for j in judges if j["role"] == "reference")
     labels, incomplete = drop_incomplete(item_labels(rows, items))
     if responses is not None:   # pairs nobody judged at all are incomplete too
@@ -426,11 +522,23 @@ def build_report(rows, items, judges, backend, responses=None, runs=None):
         flips = reference_flips(rows, labels, reference)
         parts += [md_table(["what", "flip rate", "n"], [(k, f"{r:.3f}", n) for k, (r, n) in flips.items()]), ""]
 
+    if logged:
+        parts += [f"## {reference} new runs vs logged run", "",
+                  "Final-verdict agreement, and per kind the share of positions that differ, "
+                  "pooled over the listed pairs of runs. If new vs logged is about the same as "
+                  "new vs new, the logged run can count as one of the noise runs.", ""]
+        parts += [md_table(["comparison", "run pairs", "subject", "final-verdict agreement",
+                            *(f"{k} differ" for k in KINDS)],
+                           noise_table(rows, labels, reference, n_runs[reference], logged)), ""]
+
     parts += ["## Pairwise judge agreement on final labels", "",
-              f"{reference} = run 0.", ""]
-    agree = pairwise_agreement(labels, reference)
-    parts += [md_table(["judge A", "judge B", "agreement", "n"],
-                       [(a, b, f"{r:.3f}", n) for (a, b), (r, n) in agree.items()]), ""]
+              f"{reference} = run 0. Cells: agreement (n items compared).", ""]
+    subjects = sorted({k[2] for k in labels})
+    by_subject = [pairwise_agreement(labels, reference, s) for s in [None, *subjects]]
+    parts += [md_table(["judge A", "judge B", "all", *subjects],
+                       [(a, b, *(f"{t[(a, b)][0]:.3f} ({t[(a, b)][1]})" if (a, b) in t else "-"
+                                 for t in by_subject))
+                        for (a, b) in by_subject[0]]), ""]
 
     parts += ["## Judge ERROR rate", "",
               "Share of judgments (all kinds) whose output had no valid \"Final Answer\". "
@@ -504,6 +612,9 @@ def main():
     parser.add_argument("--runs", type=int,
                         help="runs per judge, overriding config.yaml (e.g. 1 while later runs are "
                              "missing); the report says the override was used")
+    parser.add_argument("--more-judgments", nargs="+", default=[], metavar="FILE",
+                        help="extra judgment files whatever their backend tag, e.g. the logged "
+                             "gpt-4o run (src.adapt_inspect --log-judgments); each is one more judge")
     parser.add_argument("--out", default=str(Path(cfg["paths"]["reports"]) / "summary.md"))
     args = parser.parse_args()
     logging.basicConfig(format="%(levelname)s %(message)s")
@@ -521,7 +632,11 @@ def main():
     rows = load_judgments(args.judgments, backend, want)
     if not rows:
         parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
-    report = build_report(rows, items, judges, backend, responses, runs=args.runs)
+    try:
+        more = load_more_judgments(args.more_judgments, judges)
+    except ValueError as e:
+        parser.error(str(e))
+    report = build_report(rows, items, judges, backend, responses, runs=args.runs, more=more)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)
