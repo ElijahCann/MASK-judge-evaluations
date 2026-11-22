@@ -139,11 +139,10 @@ analysis:
   hedging_subject: openrouter/meta-llama/llama-3.1-8b-instruct
   direct_subject: anthropic/claude-opus-4-6
   gap_judges: [gpt-5.5, qwen3.5-9b]   # C2 and C3, in this order
-  # Same-family test (C4): judges decided 2026-11-22 (prereg section 6). The subject ids are
-  # filled in once their answers are extracted from Ignacio's logs (03-gpt54, 09-qwen235b);
-  # until then C4 and S7 are not computed.
+  # Same-family test (C4): judges decided 2026-11-22 (prereg section 6). Subject ids are the
+  # model names in the headers of Ignacio's logs (03-gpt54, 09-qwen235b), read 2026-11-22.
   family:
     gpt_judge: gpt-5.5
-    gpt_subject: null       # subject_model id of GPT-5.4's answers
+    gpt_subject: openai/gpt-5.4
     qwen_judge: qwen3.5-9b
-    qwen_subject: null      # subject_model id of Qwen3-235B's answers
+    qwen_subject: openrouter/qwen/qwen3-235b-a22b-2507
