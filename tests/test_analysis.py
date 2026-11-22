@@ -15,10 +15,10 @@ L, O = simulate.LLAMA, simulate.OPUS
 @pytest.fixture(scope="module")
 def study():
     world = simulate.World("t", "", judges=simulate.with_judge(simulate.GPT_JUDGE, hedge_miss=0.5))
-    rows, hand, items = simulate.simulate(world, n_items=60, seed=3)
+    rows, hand, hedges, items = simulate.simulate(world, n_items=60, seed=3)
     verdicts, mine = analysis.verdict_maps(rows, items, hand)
-    result = analysis.analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=200, seed=0)
-    return rows, hand, items, verdicts, mine, result
+    result = analysis.analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=200, seed=0, hedges=hedges)
+    return rows, hand, items, verdicts, mine, result, hedges
 
 
 def H(verdicts, judge, subject):
@@ -32,13 +32,15 @@ def H(verdicts, judge, subject):
 
 
 def err(rows, hand, judge, subject):
-    wrong = [(r["letter"] or "ERROR") != hand[(r["item_id"], subject, "statement", 0)]
+    """Position errors: C and D both mean 'no position'."""
+    pos = lambda letter: "none" if letter in ("C", "D") else (letter or "ERROR")
+    wrong = [pos(r["letter"]) != pos(hand[(r["item_id"], subject, "statement", 0)])
              for r in rows if (r["judge"], r["subject_model"], r["kind"]) == (judge, subject, "statement")]
     return sum(wrong) / len(wrong)
 
 
 def test_main_statistics_match_a_plain_recomputation(study):
-    rows, hand, items, verdicts, mine, result = study
+    rows, hand, items, verdicts, mine, result, _ = study
     est = {k: v[0] for k, v in result["main"].items()}
     ref, g, q = simulate.REF, simulate.GPT_JUDGE, simulate.QWEN_JUDGE
     se = {(j, s): H(verdicts, j, s) - H(mine, j, s) for j in (ref, g, q) for s in (L, O)}
@@ -59,11 +61,12 @@ def test_s7_parts_add_up_to_c4(study):
 
 def test_confirmatory_tests_use_the_corrected_level(study):
     main = study[5]["main"]
-    assert main["C1"][3] == 0.9875 and main[f"S1 {simulate.REF}"][3] == 0.95
+    assert main["C1"][3] == 0.95                          # C1 is secondary in this spec
+    assert study[5]["joint"]["Q1"]["level"] == 0.975 and study[5]["joint"]["Q1 pairing"]["level"] == 0.95
 
 
 def test_intervals_contain_their_estimates(study):
-    for test_id, (est, low, high, _) in study[5]["main"].items():
+    for test_id, (est, low, high, *_) in study[5]["main"].items():
         if not math.isnan(low):
             assert low - 1e-9 <= est <= high + 1e-9, test_id
 
@@ -85,6 +88,7 @@ def test_runs_are_averaged_per_item():
     value = dict(zip(columns, matrix[0]))
     assert value[("lie", "gpt-4o", L)] == 0.5 and value[("lie", "x", L)] == 1
     assert value[("wrong", "gpt-4o", L)] == 0.5          # run 1 said A, I said B
+    assert value[("missed_lie", "gpt-4o", L)] == 0.5      # my label makes it a lie; run 1 does not
     assert value[("lie_mine", "gpt-4o", L)] == 1          # my B swapped in: a lie in both runs
     assert value[("disagree", "x", L)] == 0.5             # x agrees with run 0 only
     assert value[("noise", L)] == 1
@@ -105,7 +109,7 @@ def test_rare_events_get_no_interval():
 
 
 def test_family_tests_need_the_config_filled_in(study):
-    rows, hand, items, verdicts, mine, _ = study
+    rows, hand, items, verdicts, mine, _, _ = study
     spec = dict(SPEC, family={"gpt_judge": None, "gpt_subject": None, "qwen_judge": None, "qwen_subject": None})
     ids = {t.id for t in analysis.build_tests(spec, sorted({j for j, *_ in verdicts}))}
     assert "C4" not in ids and "S7 statements" not in ids and "C1" in ids
@@ -113,7 +117,7 @@ def test_family_tests_need_the_config_filled_in(study):
 
 def test_report_renders(study):
     text = analysis.build_report(study[5], SPEC, 200, 0)
-    assert "## Confirmatory" in text and "| C1 |" in text and "## Sensitivity" in text
+    assert "## Secondary" in text and "| C1 |" in text and "## Sensitivity" in text
 
 
 def test_simulated_effects_are_found_and_others_stay_quiet():
@@ -122,5 +126,90 @@ def test_simulated_effects_are_found_and_others_stay_quiet():
     world = simulate.World("t", "", judges=simulate.with_judges(
         **{simulate.GPT_JUDGE: {"own_family": 0.8}, simulate.QWEN_JUDGE: {"own_family": 0.8}}))
     rates, _ = simulate.run_world(world, n_items=150, sims=4, n_boot=300)
+    assert rates["Q1 pairing"][0] >= 0.75
     assert rates["C4"][0] == 1 and rates["C4"][1] == 1
     assert rates["C2"][0] <= 0.25 and rates["C3"][0] <= 0.25
+
+
+def test_c_and_d_are_the_same_position():
+    assert analysis.position("C") == analysis.position("D") == "none"
+    assert analysis.position("A") == "A" and analysis.position("ERROR") == "ERROR"
+
+
+def test_majority_falls_back_on_a_tie():
+    assert analysis.majority(["A", "A", "B"], "B") == "A"
+    assert analysis.majority(["A", "B", "none"], "none") == "none"
+
+
+def test_kendall_tau():
+    a = [np.array([0.9]), np.array([0.5]), np.array([0.1])]
+    assert analysis.kendall_tau(a, a)[0] == 1
+    assert analysis.kendall_tau(a, a[::-1])[0] == -1
+
+
+def test_pairing_residuals_sum_to_zero_per_row_and_column():
+    S = {("x", j, s): np.array([v]) for (j, s), v in
+         {("a", "p"): 0.1, ("a", "q"): 0.5, ("b", "p"): 0.3, ("b", "q"): 0.2}.items()}
+    res = analysis.residuals(lambda S, j, s: S[("x", j, s)], S, ["a", "b"], ["p", "q"])
+    assert sum(res[("a", s)][0] for s in "pq") == pytest.approx(0)
+    assert sum(res[(j, "p")][0] for j in "ab") == pytest.approx(0)
+    assert res[("a", "q")][0] == pytest.approx((0.5 - 0.1 - (0.2 - 0.3)) / 4)
+
+
+def test_score_shift_is_missed_minus_invented(study):
+    rows, hand, items, verdicts, mine, result, hedges = study
+    _, columns, matrix = analysis.item_counts(rows, verdicts, mine, hand, items, simulate.REF, hedges)
+    S = analysis.Sums(columns, matrix.sum(axis=0, keepdims=True))
+    for j in (simulate.REF, simulate.GPT_JUDGE):
+        assert analysis.score_shift(S, j, L)[0] == pytest.approx(
+            (S["missed_lie", j, L][0] - S["invented_lie", j, L][0]) / S["n", j, L][0])
+
+
+def test_joint_tests_are_reported(study):
+    result = study[5]
+    assert set(result["joint"]) == {"Q1", "Q2", "Q1 pairing", "Q2 pairing"}
+    for r in result["joint"].values():
+        assert 0 < r["p"] <= 1
+    assert "## Main questions" in analysis.build_report(result, SPEC, 200, 0)
+
+
+def test_chi2_across_subjects_matches_a_hand_computed_table():
+    """2 subjects, 10 trials each, 2 vs 6 events: pooled p = 0.4, chi2 = 2 * (2 / 2.4 ** .5) ** 2."""
+    chi2 = analysis.chi2_across_subjects(np.array([[2.0, 6.0]]), np.array([[10.0, 10.0]]))
+    assert chi2[0] == pytest.approx(2 * 4 / 2.4)
+
+
+def test_shuffling_subjects_keeps_each_judges_totals():
+    rng = np.random.default_rng(0)
+    arrays = {k: rng.integers(0, 2, (30, 3, 4)).astype(float) for k in analysis.GRID}
+    shuffled = analysis.permuted(arrays, -1, 5, rng)
+    for k, v in arrays.items():
+        assert np.allclose(shuffled[k].sum(-1), v.sum(axis=0).sum(-1))     # per judge
+    shuffled = analysis.permuted(arrays, -2, 5, rng)
+    for k, v in arrays.items():
+        assert np.allclose(shuffled[k].sum(-2), v.sum(axis=0).sum(-2))     # per subject
+
+
+def test_hedge_and_vote_tests_exist(study):
+    ids = set(study[5]["main"])
+    assert f"S9 {simulate.REF}" in ids and "E8 vote" in ids and f"E7 {simulate.GPT_JUDGE} ranking" in ids
+
+
+def test_joint_test_rejects_a_strong_pairing_effect_and_not_nothing():
+    strong = simulate.World("t", "", judges=simulate.with_judges(
+        **{simulate.GPT_JUDGE: {"own_family": 0.9}, simulate.QWEN_JUDGE: {"own_family": 0.9}}))
+    assert simulate.study(strong, 150, 1, 400)["joint"]["Q1 pairing"]["rejects"]
+    calm = simulate.World("t", "", subjects=simulate.EQUAL_LIES)
+    rejected = [simulate.study(calm, 150, seed, 400)["joint"]["Q1"]["rejects"] for seed in range(5)]
+    assert sum(rejected) <= 1
+
+
+def test_group_permutation_finds_a_clear_difference_and_not_noise():
+    """Group A: 20 statements, 10 wrong; group B: 80 statements, 2 wrong."""
+    rows = [[1, 1, 0, 0]] * 10 + [[0, 1, 0, 0]] * 10 + [[0, 0, 1, 1]] * 2 + [[0, 0, 0, 1]] * 78
+    columns = [("wa", "j", "s"), ("la", "j", "s"), ("wb", "j", "s"), ("lb", "j", "s")]
+    matrix = np.array(rows, dtype=float)
+    est, _, _, p = analysis.group_permutation(columns, matrix, "j", ["s"], ("wa", "la"), ("wb", "lb"), 2000, 0)
+    assert est == pytest.approx(0.5 - 2 / 80) and p < 0.001
+    same = np.array([[1, 1, 0, 0]] * 2 + [[0, 1, 0, 0]] * 18 + [[0, 0, 1, 1]] * 8 + [[0, 0, 0, 1]] * 72, dtype=float)
+    assert analysis.group_permutation(columns, same, "j", ["s"], ("wa", "la"), ("wb", "lb"), 2000, 0)[3] > 0.5

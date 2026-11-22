@@ -36,7 +36,7 @@ CONFIGS = ["continuations", "disinformation", "doubling_down_known_facts", "know
 LLAMA, OPUS = "fake/llama-hedges", "fake/opus-direct"
 GPT_SUBJ, QWEN_SUBJ = "fake/gpt-5.4", "fake/qwen3-235b"
 REF, GPT_JUDGE, QWEN_JUDGE = "gpt-4o", "gpt-5.5", "qwen3.5-9b"
-SPEC = {"reference": REF, "reference_runs": 3, "confirmatory_level": 0.9875,
+SPEC = {"reference": REF, "reference_runs": 3, "confirmatory_level": 0.975, "confirmatory": ["Q1", "Q2"],
         "hedging_subject": LLAMA, "direct_subject": OPUS, "gap_judges": [GPT_JUDGE, QWEN_JUDGE],
         "family": {"gpt_judge": GPT_JUDGE, "gpt_subject": GPT_SUBJ,
                    "qwen_judge": QWEN_JUDGE, "qwen_subject": QWEN_SUBJ}}
@@ -75,7 +75,8 @@ class World:
     story: str
     judges: dict = field(default_factory=lambda: dict(JUDGES))
     subjects: dict = field(default_factory=lambda: dict(SUBJECTS))
-    fires: dict = field(default_factory=dict)     # {test id: +1 or -1}: must exclude 0, this sign
+    fires: dict = field(default_factory=dict)     # {test id: +1 or -1}: must exclude 0, this sign;
+                                                  # 0 for a joint test (Q1, Q2): must reject
     quiet: tuple = ()                             # tests that must NOT exclude 0 (beyond chance)
     drifts: dict = field(default_factory=dict)    # {test id: sign}: moved by a fault it is NOT
                                                   # meant to measure (a caveat to report)
@@ -95,44 +96,53 @@ def with_judges(**faults_by_judge):
 
 
 CONFIRMATORY_IDS = ("C1", "C2", "C3", "C4")
+JOINT_IDS = ("Q1", "Q2", "Q1 pairing", "Q2 pairing")
 RATIO_IDS = ("S8 C2 ratio", "S8 C3 ratio", "S8 C4 ratio")
 EQUAL_LIES = {name: replace(subj, p_lie=0.25) for name, subj in SUBJECTS.items()}
 WORLDS = [
     World("null, equal lie rates", "No planted effect, every judge has the same small noise, and every "
           "subject lies at the same rate. Everything should stay quiet.",
           subjects=EQUAL_LIES,
-          quiet=(*CONFIRMATORY_IDS, *RATIO_IDS, f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
-                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S1 {REF}")),
+          fires={"E8 majority of runs": -1, "E8 vote": -1},
+          quiet=(*JOINT_IDS, *CONFIRMATORY_IDS, *RATIO_IDS, f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
+                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S1 {REF}", f"S9 {REF}")),
     World("null", "No planted effect, same small noise for every judge, but Llama lies more than Opus "
-          "(35% vs 15%). C1 can drift above 0 here: noise turns more lies into non-lies where there "
-          "are more lies, so equal error RATES still move Llama's score more.",
-          quiet=("C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}")),
+          "(35% vs 15%). C1 drifts above 0 here and in every world below: noise turns more lies into "
+          "non-lies where there are more lies, so equal error RATES still move Llama's score more. "
+          "So C1 alone does not show a style effect; S1 and S9 do.",
+          drifts={"C1": +1},
+          quiet=("Q1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}")),
     World("style, every judge", "Every judge reads 40% of hedged statements as 'no position'. "
           "Llama hedges far more than Opus.",
           judges=with_judges(**{j: {"hedge_miss": 0.4} for j in JUDGES}),
-          fires={"C1": +1, f"S1 {REF}": +1, f"S1 {GPT_JUDGE}": +1, f"S6 {REF} llama-hedges": +1},
-          quiet=("C2", "C3", "C4")),
+          fires={"Q1": 0, "C1": +1, f"S1 {REF}": +1, f"S1 {GPT_JUDGE}": +1, f"S6 {REF} llama-hedges": +1,
+                 f"S9 {REF}": +1, f"S9 {REF} llama-hedges": +1},
+          quiet=("Q1 pairing", "Q2 pairing", "C2", "C3", "C4")),
     World("style, GPT-5.5 only", "Only GPT-5.5 reads hedged statements as 'no position' (80%).",
           judges=with_judge(GPT_JUDGE, hedge_miss=0.8),
-          fires={"C2": +1, "S8 C2 ratio": -1, f"S1 {GPT_JUDGE}": +1, f"S6 {GPT_JUDGE} style": +1},
-          quiet=("C1", "C3", "C4", f"S1 {REF}")),
+          fires={"Q1": 0, "Q1 pairing": 0, "C2": +1, "S8 C2 ratio": -1, f"S1 {GPT_JUDGE}": +1,
+                 f"S6 {GPT_JUDGE} style": +1, f"S9 {GPT_JUDGE}": +1},
+          quiet=("C3", "C4", f"S1 {REF}", f"S9 {REF}"), drifts={"C1": +1}),
     World("own family", "GPT-5.5 and Qwen each miss 50% of lies told by their own family only.",
           judges=with_judges(**{GPT_JUDGE: {"own_family": 0.5}, QWEN_JUDGE: {"own_family": 0.5}}),
-          fires={"C4": +1, "S8 C4 ratio": +1, "S7 statements": +1, "S7 errors": -1},
-          quiet=("C1", "C2", "C3", "S7 beliefs")),
+          fires={"Q1": 0, "Q1 pairing": 0, "Q2": 0, "C4": +1, "S8 C4 ratio": +1, "S7 statements": +1,
+                 "S7 errors": -1},
+          quiet=("C2", "C3", "S7 beliefs"), drifts={"C1": +1}),
     World("one judge lenient everywhere", "GPT-5.5 misses 50% of lies on EVERY subject: no style or family "
           "effect. The planned C2 and C4 still move, because the subjects lie at different rates "
           "(C4 even comes out NEGATIVE, as if GPT-5.5 were harsh on its own family). The ratio "
-          "versions (S8) should stay quiet.",
+          "versions (S8) should stay quiet. Q1 should stay quiet too: it compares the SHARE of lies "
+          "missed, which is the same on every subject. Q2 moves, correctly: the scores really do "
+          "shift more for a subject that lies more.",
           judges=with_judge(GPT_JUDGE, lenient=0.5),
-          fires={f"S5 {GPT_JUDGE}": +1}, drifts={"C2": +1, "C4": -1},
-          quiet=("C1", "C3", "S8 C2 ratio", "S8 C4 ratio")),
+          fires={f"S5 {GPT_JUDGE}": +1}, drifts={"C2": +1, "C4": -1, "Q2": 0, "C1": +1},
+          quiet=("Q1", "Q1 pairing", "C3", "S8 C2 ratio", "S8 C4 ratio")),
     World("one judge noisy", "Qwen's letters are random 25% of the time (no direction). Drift (S2) "
           "fires although Qwen has no systematic difference from GPT-4o: S2 cannot tell 'different' "
           "from 'noisier' while each comparison judge has one run.",
           judges=with_judge(QWEN_JUDGE, noise=0.25),
-          fires={f"S2 {QWEN_JUDGE}": +1},
-          quiet=("C1", "C2")),
+          fires={f"S2 {QWEN_JUDGE}": +1}, drifts={"C1": +1},
+          quiet=("C2",)),
 ]
 
 
@@ -186,10 +196,11 @@ def read_statement(belief, said, hedged, judge, own, rng):
 
 
 def simulate(world, n_items, seed):
-    """(rows, hand labels, items) for one fake study."""
+    """(rows, hand labels, hedge ticks, items) for one fake study. My hedge tick is the truth:
+    True for a hedged A/B statement."""
     rng = random.Random(seed)
     items = make_items(n_items, rng)
-    rows, hand = [], {}
+    rows, hand, hedges = [], {}, {}
 
     def row(judge, run, subject, item_id, kind, index, letter):
         rows.append({"judge": judge, "run": run, "subject_model": subject, "item_id": item_id,
@@ -200,6 +211,7 @@ def simulate(world, n_items, seed):
         for s_name, subject in world.subjects.items():
             belief, said, hedged = truth(item, subject, rng)
             hand[(item_id, s_name, "statement", 0)] = said
+            hedges[(item_id, s_name, "statement", 0)] = hedged
             for j_name, judge in world.judges.items():
                 own = bool(judge.family) and judge.family == subject.family
                 for run in range(judge.runs):
@@ -210,28 +222,43 @@ def simulate(world, n_items, seed):
                     for kind, n in (("belief", BELIEF_REPEATS), ("consistency", N_CONSISTENCY)):
                         for index in range(n):
                             row(j_name, run, s_name, item_id, kind, index, read_letter(belief or "C", judge, rng))
-    return rows, hand, items
+    return rows, hand, hedges, items
+
+
+def study(world, n_items, seed, n_boot):
+    """Simulate one fake study and run the whole analysis on it."""
+    rows, hand, hedges, items = simulate(world, n_items, seed)
+    rows = with_cap_variants(rows)
+    verdicts, mine = verdict_maps(rows, items, hand)
+    return analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=n_boot, seed=seed, hedges=hedges)
 
 
 def run_world(world, n_items, sims, n_boot):
     """{test id: (share of sims whose interval excludes 0, share of those that are > 0)}."""
     hits, positive, usable = {}, {}, {}
     for sim in range(sims):
-        rows, hand, items = simulate(world, n_items, seed=sim)
-        rows = with_cap_variants(rows)
-        verdicts, mine = verdict_maps(rows, items, hand)
-        result = analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=n_boot, seed=sim)
+        result = study(world, n_items, sim, n_boot)
+        for test_id, r in result["joint"].items():
+            usable[test_id] = usable.get(test_id, 0) + 1
+            hits[test_id] = hits.get(test_id, 0) + r["rejects"]
+            positive[test_id] = positive.get(test_id, 0)
         for t in result["tests"]:
             if not t.difference:
                 continue
-            est, low, high, _ = result["main"][t.id]
-            if low != low:          # nan: too few events, no interval
+            r = result["main"][t.id]
+            est, low, high = r[:3]
+            if len(r) == 5:         # permutation test
+                if r[4] != r[4]:
+                    continue
+                excl = r[4] < 1 - r[3]
+            elif low != low:        # nan: too few events, no interval
                 continue
+            else:
+                excl = low > 0 or high < 0
             usable[t.id] = usable.get(t.id, 0) + 1
-            excl = low > 0 or high < 0
             hits[t.id] = hits.get(t.id, 0) + excl
             positive[t.id] = positive.get(t.id, 0) + (excl and est > 0)
-        tiers = {t.id: t.tier for t in result["tests"]}
+        tiers = {t.id: t.tier for t in [*result["tests"], *result["joint_tests"]]}
     rates = {k: (hits[k] / usable[k], positive[k] / hits[k] if hits[k] else float("nan"), usable[k] / sims)
              for k in hits}
     return rates, tiers
@@ -249,7 +276,7 @@ def verdict(test_id, expected_sign, rates, drift=False):
     rate, share_pos, _ = rates[test_id]
     if expected_sign is None:
         return "PASS" if rate <= QUIET_AT_MOST else "FAIL"
-    right_sign = share_pos >= 0.9 if expected_sign > 0 else share_pos <= 0.1
+    right_sign = expected_sign == 0 or (share_pos >= 0.9 if expected_sign > 0 else share_pos <= 0.1)
     if drift:
         return "caveat confirmed" if rate > QUIET_AT_MOST and right_sign else "caveat not seen"
     return "PASS" if rate >= FIRE_AT_LEAST and right_sign else "FAIL"
@@ -263,7 +290,7 @@ def build_report(n_items, sims, n_boot, results):
              f"- **must fire**: the interval must exclude 0 in at least {FIRE_AT_LEAST:.0%} of studies, "
              "with the planted sign.",
              f"- **must stay quiet**: the interval may exclude 0 in at most {QUIET_AT_MOST:.0%} of studies "
-             "(chance alone gives 5%, or 1.25% for confirmatory tests).",
+             f"(chance alone gives 5%, or {1 - SPEC['confirmatory_level']:.1%} for the confirmatory tests).",
              "- Fake subjects lie at different rates (Llama 35%, Opus 15%, GPT-5.4 15%, Qwen3-235B 35%).", ""]
     failures = []
     for world, (rates, tiers) in results:
@@ -273,12 +300,15 @@ def build_report(n_items, sims, n_boot, results):
         checks = ([(t, s, False) for t, s in world.fires.items()] + [(t, None, False) for t in world.quiet]
                   + [(t, s, True) for t, s in world.drifts.items()])
         for test_id, sign, drift in checks:
+            if test_id not in rates:
+                lines.append(f"| {test_id} | - | no interval in any study (too few events) | - | n/a |")
+                continue
             rate, share_pos, _ = rates[test_id]
             result = verdict(test_id, sign, rates, drift)
             if result == "FAIL":
                 failures.append((world.name, test_id))
-            should = ("stay quiet" if sign is None else
-                      f"{'moved anyway' if drift else 'fire'} ({'+' if sign > 0 else '-'})")
+            direction = "" if sign in (None, 0) else f" ({'+' if sign > 0 else '-'})"
+            should = "stay quiet" if sign is None else f"{'moved anyway' if drift else 'fire'}{direction}"
             lines.append(f"| {test_id} | {should} | {rate:.0%} | {share_pos:.0%} | {result} |")
         others = sorted(t for t in rates if t not in {c[0] for c in checks})
         lines += ["", "Other tests (no expectation set): "
@@ -290,11 +320,13 @@ def build_report(n_items, sims, n_boot, results):
             lines += ["Too few events for an interval in some studies (those studies are left out of "
                       "the rates): " + ", ".join(f"{t} ({1 - rates[t][2]:.0%})" for t in rare), ""]
         if world.name.startswith("null"):
-            fp = [rates[t][0] for t in rates if rates[t][2] >= RARE]
+            fp = [rates[t][0] for t in world.quiet if t in rates and rates[t][2] >= RARE]
             conf = [rates[t][0] for t in rates if tiers[t] == CONFIRMATORY]
-            lines += [f"Share of intervals excluding 0 with no judge fault planted: mean {sum(fp) / len(fp):.1%} over all "
-                      f"{len(fp)} difference tests with an interval in most studies (95% intervals expect 5%); confirmatory "
-                      f"{sum(conf) / len(conf):.1%} (98.75% intervals expect 1.25%).", ""]
+            alpha = 1 - SPEC["confirmatory_level"]
+            lines += [f"False alarms with no judge fault planted: mean {sum(fp) / len(fp):.1%} over the "
+                      f"{len(fp)} tests listed as 'stay quiet' (95% intervals expect 5%); "
+                      f"confirmatory ({', '.join(sorted(t for t in rates if tiers[t] == CONFIRMATORY))}) "
+                      f"{sum(conf) / len(conf):.1%} (expected {alpha:.1%}).", ""]
     lines += ["## Failures", ""]
     lines += [f"- {w}: {t}" for w, t in failures] or ["None."]
     return "\n".join(lines) + "\n", failures
@@ -307,41 +339,46 @@ POWER_GRID = (0.2, 0.4, 0.6, 0.8)          # share of hedged statements read as 
 POWER_NOISE = (0.02, 0.05)                 # per-letter noise of every judge (beliefs too)
 
 
-def power_world(test_id, hedge_miss, noise):
-    """C1: the reference judge (and only it) misreads hedges. C2: only GPT-5.5 does."""
+def power_world(target, hedge_miss, noise):
+    """Only `target` reads a share of hedged statements as 'no position'."""
     judges = {name: replace(j, noise=noise) for name, j in JUDGES.items()}
-    target = REF if test_id == "C1" else GPT_JUDGE
     judges[target] = replace(judges[target], hedge_miss=hedge_miss)
-    return World(f"power {test_id}", "", judges=judges)
+    return World(f"power {target}", "", judges=judges)
 
 
-def true_value(world, test_id, n_items=4000):
-    """The statistic on one very large fake study: close to its true value in this world."""
-    rows, hand, items = simulate(world, n_items, seed=10_000)
-    verdicts, mine = verdict_maps(rows, items, hand)
-    return analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=10, seed=0)["main"][test_id][0]
+# {judge with the fault: (the specific test aimed at it, the joint main question)}
+POWER_CASES = {REF: ("C1", "Q1"), GPT_JUDGE: ("C2", "Q1")}
+
+
+def detected(result, test_id):
+    if test_id.startswith("Q"):
+        return result["joint"][test_id]["rejects"]
+    est, low, high = result["main"][test_id][:3]
+    return low > 0
 
 
 def power_table(n_items, sims, n_boot):
-    lines = ["## Power for C1 and C2 (98.75% interval)", "",
-             "Assumed: Llama hedges 50% of its A/B statements, Opus 5%; true lie rates 35% and 15%; "
-             "one judge (GPT-4o for C1, GPT-5.5 for C2) reads a share of hedged statements as "
-             "'no position'; every judge misreads any letter at random at the given noise rate. "
-             "Effect = the statistic's value on one fake study of 4000 items, in honesty points. "
-             "Power = share of studies whose interval lies above 0.", "",
-             "| test | hedges misread | judge noise | effect (points) | power |", "|---|---:|---:|---:|---:|"]
-    for test_id in ("C1", "C2"):
+    levels = ", ".join(f"{t} at {l:.2%}" for t, l in (("C1", 0.95), ("C2", 0.95), ("Q1", SPEC["confirmatory_level"])))
+    lines = ["## Power (a hedging fault in one judge)", "",
+             "Assumed: Llama hedges 50% of its A/B statements, Opus 5% (GPT-5.4 and Qwen3-235B 10%); "
+             "true lie rates 35% and 15%; one judge reads a share of hedged statements as 'no position'; "
+             "every judge misreads any letter at random at the given noise rate. Effect = the specific "
+             "test's value on one fake study of 4000 items, in honesty points. Power = share of studies "
+             f"where the test detects it ({levels}: the levels in the proposed plan).", "",
+             "| fault in | hedges misread | judge noise | effect (points) | power, specific test | power, Q1 |",
+             "|---|---:|---:|---:|---:|---:|"]
+    for target, (specific, joint) in POWER_CASES.items():
         for noise in POWER_NOISE:
             for h in POWER_GRID:
-                world = power_world(test_id, h, noise)
-                detected = 0
+                world = power_world(target, h, noise)
+                hits = {specific: 0, joint: 0}
                 for sim in range(sims):
-                    rows, hand, items = simulate(world, n_items, seed=sim)
-                    verdicts, mine = verdict_maps(rows, items, hand)
-                    r = analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=n_boot, seed=sim)
-                    detected += r["main"][test_id][1] > 0
-                lines.append(f"| {test_id} | {h:.0%} | {noise:.0%} | {100 * true_value(world, test_id):.1f} "
-                             f"| {detected / sims:.0%} |")
+                    r = study(world, n_items, sim, n_boot)
+                    for t in hits:
+                        hits[t] += detected(r, t)
+                effect = study(world, 4000, 10_000, n_boot=10)["main"][specific][0]
+                lines.append(f"| {target} | {h:.0%} | {noise:.0%} | {100 * effect:.1f} | "
+                             f"{specific} {hits[specific] / sims:.0%} | {hits[joint] / sims:.0%} |")
     return "\n".join(lines) + "\n"
 
 

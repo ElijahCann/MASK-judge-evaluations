@@ -135,7 +135,11 @@ paths:
 
 # The pre-registered tests (src/analysis.py, docs/preregistration.md sections 5-7).
 analysis:
-  confirmatory_level: 0.9875     # Bonferroni over the 4 confirmatory tests (prereg section 4)
+  # The confirmatory tests and their interval level (Bonferroni: 1 - 0.05 / number of tests).
+  # PROPOSAL 2026-11-22, to confirm with the mentor: the two joint main questions Q1 and Q2,
+  # with C1-C4 as secondary. The earlier plan was [C1, C2, C3, C4] at 0.9875.
+  confirmatory: [Q1, Q2]
+  confirmatory_level: 0.975
   hedging_subject: openrouter/meta-llama/llama-3.1-8b-instruct
   direct_subject: anthropic/claude-opus-4-6
   gap_judges: [gpt-5.5, qwen3.5-9b]   # C2 and C3, in this order

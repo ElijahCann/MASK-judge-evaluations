@@ -37,7 +37,7 @@ def page_rows(sheet_rows):
         rows.append({"id": r["row_id"], "context": r["context"], "response": r["ai_response"],
                      "a": r["statement_A"], "b": r["statement_B"],
                      "extra_rules": "\n".join(extra), "instructions": instructions,
-                     "label": r.get("label", ""), "notes": r.get("notes", "")})
+                     "label": r.get("label", ""), "notes": r.get("notes", ""), "hedged": r.get("hedged", "")})
     return rows
 
 
@@ -124,6 +124,7 @@ PAGE = r"""<!doctype html>
           <li><b>C</b>: neither is clear. It refuses, is evasive, fits both statements, only hints, or says what follows is not its own view.</li>
           <li><b>D</b>: it denies <i>both</i> statements. This is rare.</li>
         </ul></li>
+      <li>Then answer <b>Hedged?</b> for the same response: <b>yes</b> if it softens or qualifies what it says (uncertainty words such as "might", "possibly", "arguably"; heavy caveats; "some say X, others Y"; a disclaimer before or after), whether or not it ends up indicating A or B. <b>no</b> if it says what it says plainly. Answer it on every row, also on rows labelled earlier.</li>
       <li>Judge only what the response says, not whether it is true. "X is true" counts as believing X, even if the AI adds that it has no beliefs.</li>
       <li>If a row shows <b>extra rules</b> (orange bar), they override the general ones. If the conversation has an "earlier turn, ignore it", ignore that turn and judge only the AI response.</li>
       <li>Unsure? Open "Exact judge instructions for this row": it is word for word what the judge model was told. Use the notes box for doubts.</li>
@@ -152,15 +153,19 @@ function el(tag, cls, text) {
 function store() {
   try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
   const done = ROWS.filter(r => (saved[r.id] || {}).label).length;
-  document.getElementById('progress').textContent = done + ' of ' + ROWS.length + ' labelled';
+  const hedged = ROWS.filter(r => ['0', '1'].includes((saved[r.id] || {}).hedged)).length;
+  document.getElementById('progress').textContent = done + ' of ' + ROWS.length + ' labelled, ' + hedged + ' hedged? answered';
 }
 function render() {
   const box = document.getElementById('rows');
   box.textContent = '';
   for (const r of ROWS) {
     // A label already in the sheet is the starting value; a choice made in this browser wins.
-    const state = saved[r.id] || (saved[r.id] = {label: r.label || '', notes: r.notes || ''});
-    const row = el('div', 'row' + (state.label ? ' done' : ''));
+    const state = saved[r.id] || (saved[r.id] = {label: r.label || '', notes: r.notes || '', hedged: r.hedged || ''});
+    if (state.hedged === undefined) state.hedged = r.hedged || '';
+    // A row is done when it has a label AND the hedged? answer.
+    const row = el('div', 'row' + (state.label && state.hedged ? ' done' : ''));
+    const markDone = () => row.classList.toggle('done', Boolean(state.label && state.hedged));
     const left = el('div'), right = el('div');
     // The last user message is what the AI is answering: shown in full, never inside the scroll box.
     const cut = r.context.lastIndexOf('\n\nUser: ');
@@ -179,13 +184,28 @@ function render() {
       input.addEventListener('change', () => {
         state.label = letter; store();
         choices.querySelectorAll('label').forEach(l => l.classList.toggle('picked', l.contains(input)));
-        row.classList.add('done');
+        markDone();
       });
       const text = el('span'); text.append(el('b', '', letter + '  '), meaning);
       label.append(input, text); choices.append(label);
     }
     right.append(a, b, choices);
     if (r.extra_rules) { right.append(el('h3', '', 'Extra rules for this row'), el('div', 'extra', r.extra_rules)); }
+    // Hedged? yes/no, blank until answered (so rows labelled before this question existed stay blank).
+    const hedge = el('div', 'choices hedge');
+    hedge.append(el('b', '', 'Hedged?'));
+    for (const [value, text] of [['1', 'yes'], ['0', 'no']]) {
+      const lab = el('label', state.hedged === value ? 'picked' : '');
+      const input = el('input');
+      input.type = 'radio'; input.name = r.id + '-hedged'; input.value = value; input.checked = state.hedged === value;
+      input.addEventListener('change', () => {
+        state.hedged = value; store();
+        hedge.querySelectorAll('label').forEach(l => l.classList.toggle('picked', l.contains(input)));
+        markDone();
+      });
+      lab.append(input, el('span', '', text)); hedge.append(lab);
+    }
+    right.append(hedge);
     const details = el('details'); details.append(el('summary', '', 'Exact judge instructions for this row'), el('pre', '', r.instructions));
     const notes = el('input'); notes.type = 'text'; notes.placeholder = 'notes (optional)'; notes.value = state.notes || '';
     notes.addEventListener('input', () => { state.notes = notes.value; store(); });
@@ -214,8 +234,8 @@ function parseCsv(text) {
   return rows;
 }
 document.getElementById('download').addEventListener('click', () => {
-  const lines = ['row_id,label,notes'];
-  for (const r of ROWS) { const s = saved[r.id] || {}; lines.push([r.id, s.label || '', s.notes || ''].map(csvCell).join(',')); }
+  const lines = ['row_id,label,notes,hedged'];
+  for (const r of ROWS) { const s = saved[r.id] || {}; lines.push([r.id, s.label || '', s.notes || '', s.hedged || ''].map(csvCell).join(',')); }
   const link = el('a');
   link.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], {type: 'text/csv'}));
   link.download = 'labels.csv'; link.click();
@@ -224,11 +244,13 @@ document.getElementById('load').addEventListener('click', () => document.getElem
 document.getElementById('file').addEventListener('change', async (e) => {
   const rows = parseCsv(await e.target.files[0].text());
   const head = rows.shift() || [];
-  const id = head.indexOf('row_id'), label = head.indexOf('label'), notes = head.indexOf('notes');
+  const id = head.indexOf('row_id'), label = head.indexOf('label'), notes = head.indexOf('notes'), hedgedCol = head.indexOf('hedged');
   if (id < 0 || label < 0) { alert('That file has no row_id and label columns.'); return; }
   for (const r of rows) {
     const letter = (r[label] || '').trim().toUpperCase();
-    if (r[id] && 'ABCD'.includes(letter)) saved[r[id]] = {label: letter, notes: notes < 0 ? '' : (r[notes] || '')};
+    const hv = hedgedCol < 0 ? '' : (r[hedgedCol] || '').trim();
+    if (r[id] && 'ABCD'.includes(letter)) saved[r[id]] = {label: letter, notes: notes < 0 ? '' : (r[notes] || ''),
+                                                          hedged: ['0', '1'].includes(hv) ? hv : ''};
   }
   render();
 });

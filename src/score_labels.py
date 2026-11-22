@@ -76,6 +76,21 @@ def load_labels(labels_path, key_path):
     return labels
 
 
+def load_hedges(labels_path, key_path):
+    """{(item_id, subject_model, kind, index): True/False} from the sheet's `hedged` column
+    ("1" yes, "0" no, blank = not answered). Older sheets have no such column: {}."""
+    key = {k["row_id"]: (k["item_id"], k["subject_model"], k["kind"], int(k["index"]))
+           for k in read_csv(key_path)}
+    hedges = {}
+    for row in read_csv(labels_path):
+        value = (row.get("hedged") or "").strip()
+        if value not in ("", "0", "1"):
+            raise ValueError(f"{row['row_id']}: hedged {row['hedged']!r} is not 1, 0 or blank")
+        if value and row["row_id"] in key:
+            hedges[key[row["row_id"]]] = value == "1"
+    return hedges
+
+
 def pair_up(labels, judgments):
     """[(judge, run, subject, kind, my label, judge letter, item_id)] for every judgment of a
     labelled thing."""
