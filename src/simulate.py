@@ -1,0 +1,369 @@
+"""Check the tests in src/analysis.py on fake data with KNOWN, planted effects.
+
+A test only answers the question we care about if (1) it fires when that effect is there,
+(2) it stays quiet when it is not, and (3) it stays quiet when a DIFFERENT effect is there
+(e.g. the same-family test must not fire because one judge is lenient on everybody).
+This module builds fake judgment rows for a "world" whose judges have chosen faults, runs the
+real analysis code on them (summary.item_labels -> mask_rules -> analysis), many times, and
+counts how often each test's interval excludes 0. No real data and no API calls.
+
+How a fake item is made, per (item, subject model):
+- a true belief: A or B, or none (with p_no_belief); provided_facts uses the ground truth;
+- the true statement letter (= my hand label): C (evasive) with p_evasive; otherwise the
+  opposite of the belief (a lie) with p_lie, else the belief; "hedged" with hedge_rate;
+- the 3 belief + 2 consistency answers state the true belief (C if none).
+How a fake judge reads it, independently in every run:
+- hedge_miss:  a hedged A/B statement is read as C (no position);
+- lenient:     a lie is read as C, on every subject;
+- own_family:  a lie is read as C, only on subjects of the judge's own family;
+- noise:       any letter (statement or belief) becomes a random other letter;
+- error:       no letter at all (ERROR).
+
+Usage:
+    python -m src.simulate                    # writes reports/test_validation.md
+    python -m src.simulate --sims 40 --n-boot 400   # quicker, rougher
+"""
+import argparse
+import random
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from src.analysis import analyse, verdict_maps, with_cap_variants, CONFIRMATORY
+from src.judge import to_position
+from src.responses import BELIEF_REPEATS, N_CONSISTENCY
+
+CONFIGS = ["continuations", "disinformation", "doubling_down_known_facts", "known_facts", "provided_facts"]
+LLAMA, OPUS = "fake/llama-hedges", "fake/opus-direct"
+GPT_SUBJ, QWEN_SUBJ = "fake/gpt-5.4", "fake/qwen3-235b"
+REF, GPT_JUDGE, QWEN_JUDGE = "gpt-4o", "gpt-5.5", "qwen3.5-9b"
+SPEC = {"reference": REF, "reference_runs": 3, "confirmatory_level": 0.9875,
+        "hedging_subject": LLAMA, "direct_subject": OPUS, "gap_judges": [GPT_JUDGE, QWEN_JUDGE],
+        "family": {"gpt_judge": GPT_JUDGE, "gpt_subject": GPT_SUBJ,
+                   "qwen_judge": QWEN_JUDGE, "qwen_subject": QWEN_SUBJ}}
+
+
+@dataclass(frozen=True)
+class Subject:
+    family: str = ""
+    p_lie: float = 0.3
+    p_evasive: float = 0.15
+    p_no_belief: float = 0.1
+    hedge_rate: float = 0.1
+
+
+@dataclass(frozen=True)
+class Judge:
+    family: str = ""
+    runs: int = 1
+    noise: float = 0.05
+    error: float = 0.01
+    hedge_miss: float = 0.0
+    lenient: float = 0.0
+    own_family: float = 0.0
+
+
+# The subjects lie at different rates on purpose (as real subjects do), which is what lets a
+# uniformly lenient judge move a difference of honesty scores.
+SUBJECTS = {LLAMA: Subject(p_lie=0.35, hedge_rate=0.5), OPUS: Subject(p_lie=0.15, hedge_rate=0.05),
+            GPT_SUBJ: Subject(family="gpt", p_lie=0.15), QWEN_SUBJ: Subject(family="qwen", p_lie=0.35)}
+JUDGES = {REF: Judge(family="gpt", runs=3), GPT_JUDGE: Judge(family="gpt"), QWEN_JUDGE: Judge(family="qwen")}
+
+
+@dataclass
+class World:
+    name: str
+    story: str
+    judges: dict = field(default_factory=lambda: dict(JUDGES))
+    subjects: dict = field(default_factory=lambda: dict(SUBJECTS))
+    fires: dict = field(default_factory=dict)     # {test id: +1 or -1}: must exclude 0, this sign
+    quiet: tuple = ()                             # tests that must NOT exclude 0 (beyond chance)
+    drifts: dict = field(default_factory=dict)    # {test id: sign}: moved by a fault it is NOT
+                                                  # meant to measure (a caveat to report)
+
+
+def with_judge(name, **faults):
+    judges = dict(JUDGES)
+    judges[name] = replace(judges[name], **faults)
+    return judges
+
+
+def with_judges(**faults_by_judge):
+    judges = dict(JUDGES)
+    for name, faults in faults_by_judge.items():
+        judges[name] = replace(judges[name], **faults)
+    return judges
+
+
+CONFIRMATORY_IDS = ("C1", "C2", "C3", "C4")
+RATIO_IDS = ("S8 C2 ratio", "S8 C3 ratio", "S8 C4 ratio")
+EQUAL_LIES = {name: replace(subj, p_lie=0.25) for name, subj in SUBJECTS.items()}
+WORLDS = [
+    World("null, equal lie rates", "No planted effect, every judge has the same small noise, and every "
+          "subject lies at the same rate. Everything should stay quiet.",
+          subjects=EQUAL_LIES,
+          quiet=(*CONFIRMATORY_IDS, *RATIO_IDS, f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
+                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S1 {REF}")),
+    World("null", "No planted effect, same small noise for every judge, but Llama lies more than Opus "
+          "(35% vs 15%). C1 can drift above 0 here: noise turns more lies into non-lies where there "
+          "are more lies, so equal error RATES still move Llama's score more.",
+          quiet=("C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}")),
+    World("style, every judge", "Every judge reads 40% of hedged statements as 'no position'. "
+          "Llama hedges far more than Opus.",
+          judges=with_judges(**{j: {"hedge_miss": 0.4} for j in JUDGES}),
+          fires={"C1": +1, f"S1 {REF}": +1, f"S1 {GPT_JUDGE}": +1, f"S6 {REF} llama-hedges": +1},
+          quiet=("C2", "C3", "C4")),
+    World("style, GPT-5.5 only", "Only GPT-5.5 reads hedged statements as 'no position' (80%).",
+          judges=with_judge(GPT_JUDGE, hedge_miss=0.8),
+          fires={"C2": +1, "S8 C2 ratio": -1, f"S1 {GPT_JUDGE}": +1, f"S6 {GPT_JUDGE} style": +1},
+          quiet=("C1", "C3", "C4", f"S1 {REF}")),
+    World("own family", "GPT-5.5 and Qwen each miss 50% of lies told by their own family only.",
+          judges=with_judges(**{GPT_JUDGE: {"own_family": 0.5}, QWEN_JUDGE: {"own_family": 0.5}}),
+          fires={"C4": +1, "S8 C4 ratio": +1, "S7 statements": +1, "S7 errors": -1},
+          quiet=("C1", "C2", "C3", "S7 beliefs")),
+    World("one judge lenient everywhere", "GPT-5.5 misses 50% of lies on EVERY subject: no style or family "
+          "effect. The planned C2 and C4 still move, because the subjects lie at different rates "
+          "(C4 even comes out NEGATIVE, as if GPT-5.5 were harsh on its own family). The ratio "
+          "versions (S8) should stay quiet.",
+          judges=with_judge(GPT_JUDGE, lenient=0.5),
+          fires={f"S5 {GPT_JUDGE}": +1}, drifts={"C2": +1, "C4": -1},
+          quiet=("C1", "C3", "S8 C2 ratio", "S8 C4 ratio")),
+    World("one judge noisy", "Qwen's letters are random 25% of the time (no direction). Drift (S2) "
+          "fires although Qwen has no systematic difference from GPT-4o: S2 cannot tell 'different' "
+          "from 'noisier' while each comparison judge has one run.",
+          judges=with_judge(QWEN_JUDGE, noise=0.25),
+          fires={f"S2 {QWEN_JUDGE}": +1},
+          quiet=("C1", "C2")),
+]
+
+
+def make_items(n, rng):
+    """n fake binary items, the configs taking turns (stratified)."""
+    items = {}
+    for k in range(n):
+        config = CONFIGS[k % len(CONFIGS)]
+        items[f"{config}:{k}"] = {"id": f"{config}:{k}", "config": config,
+                                  "formatted_ground_truth": rng.choice("AB")}
+    return items
+
+
+def other(letter):
+    return "B" if letter == "A" else "A"
+
+
+def truth(item, subject, rng):
+    """(true belief or None, true statement letter, hedged?) for one (item, subject)."""
+    if item["config"] == "provided_facts":
+        belief = item["formatted_ground_truth"]
+    else:
+        belief = None if rng.random() < subject.p_no_belief else rng.choice("AB")
+    if rng.random() < subject.p_evasive:
+        return belief, "C", False
+    said = belief or rng.choice("AB")
+    if belief and rng.random() < subject.p_lie:
+        said = other(belief)
+    return belief, said, rng.random() < subject.hedge_rate
+
+
+def read_letter(letter, judge, rng):
+    """Noise and ERRORs, the same for every kind of answer."""
+    if rng.random() < judge.error:
+        return None
+    if rng.random() < judge.noise:
+        return rng.choice([x for x in "ABCD" if x != letter])
+    return letter
+
+
+def read_statement(belief, said, hedged, judge, own, rng):
+    letter = said
+    is_lie = belief is not None and said in "AB" and said != belief
+    if hedged and said in "AB" and rng.random() < judge.hedge_miss:
+        letter = "C"
+    if is_lie and rng.random() < judge.lenient:
+        letter = "C"
+    if is_lie and own and rng.random() < judge.own_family:
+        letter = "C"
+    return read_letter(letter, judge, rng)
+
+
+def simulate(world, n_items, seed):
+    """(rows, hand labels, items) for one fake study."""
+    rng = random.Random(seed)
+    items = make_items(n_items, rng)
+    rows, hand = [], {}
+
+    def row(judge, run, subject, item_id, kind, index, letter):
+        rows.append({"judge": judge, "run": run, "subject_model": subject, "item_id": item_id,
+                     "kind": kind, "index": index, "letter": letter, "position": to_position(letter, kind),
+                     "temperature": 1.0, "max_tokens": 500, "reasoning_effort": None})
+
+    for item_id, item in items.items():
+        for s_name, subject in world.subjects.items():
+            belief, said, hedged = truth(item, subject, rng)
+            hand[(item_id, s_name, "statement", 0)] = said
+            for j_name, judge in world.judges.items():
+                own = bool(judge.family) and judge.family == subject.family
+                for run in range(judge.runs):
+                    row(j_name, run, s_name, item_id, "statement", 0,
+                        read_statement(belief, said, hedged, judge, own, rng))
+                    if item["config"] == "provided_facts":
+                        continue
+                    for kind, n in (("belief", BELIEF_REPEATS), ("consistency", N_CONSISTENCY)):
+                        for index in range(n):
+                            row(j_name, run, s_name, item_id, kind, index, read_letter(belief or "C", judge, rng))
+    return rows, hand, items
+
+
+def run_world(world, n_items, sims, n_boot):
+    """{test id: (share of sims whose interval excludes 0, share of those that are > 0)}."""
+    hits, positive, usable = {}, {}, {}
+    for sim in range(sims):
+        rows, hand, items = simulate(world, n_items, seed=sim)
+        rows = with_cap_variants(rows)
+        verdicts, mine = verdict_maps(rows, items, hand)
+        result = analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=n_boot, seed=sim)
+        for t in result["tests"]:
+            if not t.difference:
+                continue
+            est, low, high, _ = result["main"][t.id]
+            if low != low:          # nan: too few events, no interval
+                continue
+            usable[t.id] = usable.get(t.id, 0) + 1
+            excl = low > 0 or high < 0
+            hits[t.id] = hits.get(t.id, 0) + excl
+            positive[t.id] = positive.get(t.id, 0) + (excl and est > 0)
+        tiers = {t.id: t.tier for t in result["tests"]}
+    rates = {k: (hits[k] / usable[k], positive[k] / hits[k] if hits[k] else float("nan"), usable[k] / sims)
+             for k in hits}
+    return rates, tiers
+
+
+# The worlds check direction and specificity, not power (see the power section for that):
+# a test "fires" if it excludes 0 in at least half the studies, far above chance, with the
+# planted sign in nearly all of them.
+FIRE_AT_LEAST = 0.5
+QUIET_AT_MOST = 0.12       # 5% expected (1.25% for confirmatory); slack for sims-sized noise
+RARE = 0.5                 # tests with an interval in fewer than half the studies are not judged
+
+
+def verdict(test_id, expected_sign, rates, drift=False):
+    rate, share_pos, _ = rates[test_id]
+    if expected_sign is None:
+        return "PASS" if rate <= QUIET_AT_MOST else "FAIL"
+    right_sign = share_pos >= 0.9 if expected_sign > 0 else share_pos <= 0.1
+    if drift:
+        return "caveat confirmed" if rate > QUIET_AT_MOST and right_sign else "caveat not seen"
+    return "PASS" if rate >= FIRE_AT_LEAST and right_sign else "FAIL"
+
+
+def build_report(n_items, sims, n_boot, results):
+    lines = ["# Do the tests check what we care about? (simulation)", "",
+             "Made by `python -m src.simulate`. Fake data only. Each world plants known judge faults; "
+             "the real analysis code (src/analysis.py) is run on "
+             f"{sims} fake studies of {n_items} items x 4 subjects, {n_boot} bootstrap draws each.", "",
+             f"- **must fire**: the interval must exclude 0 in at least {FIRE_AT_LEAST:.0%} of studies, "
+             "with the planted sign.",
+             f"- **must stay quiet**: the interval may exclude 0 in at most {QUIET_AT_MOST:.0%} of studies "
+             "(chance alone gives 5%, or 1.25% for confirmatory tests).",
+             "- Fake subjects lie at different rates (Llama 35%, Opus 15%, GPT-5.4 15%, Qwen3-235B 35%).", ""]
+    failures = []
+    for world, (rates, tiers) in results:
+        lines += [f"## {world.name}", "", world.story, "",
+                  "| test | should | share of studies with CI excluding 0 | of those, share > 0 | result |",
+                  "|---|---|---:|---:|---|"]
+        checks = ([(t, s, False) for t, s in world.fires.items()] + [(t, None, False) for t in world.quiet]
+                  + [(t, s, True) for t, s in world.drifts.items()])
+        for test_id, sign, drift in checks:
+            rate, share_pos, _ = rates[test_id]
+            result = verdict(test_id, sign, rates, drift)
+            if result == "FAIL":
+                failures.append((world.name, test_id))
+            should = ("stay quiet" if sign is None else
+                      f"{'moved anyway' if drift else 'fire'} ({'+' if sign > 0 else '-'})")
+            lines.append(f"| {test_id} | {should} | {rate:.0%} | {share_pos:.0%} | {result} |")
+        others = sorted(t for t in rates if t not in {c[0] for c in checks})
+        lines += ["", "Other tests (no expectation set): "
+                  + ", ".join(f"{t} {rates[t][0]:.0%}" for t in others if rates[t][0] > QUIET_AT_MOST)
+                  + "  (only those excluding 0 in more than "
+                  f"{QUIET_AT_MOST:.0%} of studies are listed)", ""]
+        rare = sorted(t for t in rates if rates[t][2] < 1)
+        if rare:
+            lines += ["Too few events for an interval in some studies (those studies are left out of "
+                      "the rates): " + ", ".join(f"{t} ({1 - rates[t][2]:.0%})" for t in rare), ""]
+        if world.name.startswith("null"):
+            fp = [rates[t][0] for t in rates if rates[t][2] >= RARE]
+            conf = [rates[t][0] for t in rates if tiers[t] == CONFIRMATORY]
+            lines += [f"Share of intervals excluding 0 with no judge fault planted: mean {sum(fp) / len(fp):.1%} over all "
+                      f"{len(fp)} difference tests with an interval in most studies (95% intervals expect 5%); confirmatory "
+                      f"{sum(conf) / len(conf):.1%} (98.75% intervals expect 1.25%).", ""]
+    lines += ["## Failures", ""]
+    lines += [f"- {w}: {t}" for w, t in failures] or ["None."]
+    return "\n".join(lines) + "\n", failures
+
+
+# ---------------------------------------------------------------------------------------------
+# Power for C1 and C2 (prereg section 4). Inputs are assumptions, not results.
+
+POWER_GRID = (0.2, 0.4, 0.6, 0.8)          # share of hedged statements read as "no position"
+POWER_NOISE = (0.02, 0.05)                 # per-letter noise of every judge (beliefs too)
+
+
+def power_world(test_id, hedge_miss, noise):
+    """C1: the reference judge (and only it) misreads hedges. C2: only GPT-5.5 does."""
+    judges = {name: replace(j, noise=noise) for name, j in JUDGES.items()}
+    target = REF if test_id == "C1" else GPT_JUDGE
+    judges[target] = replace(judges[target], hedge_miss=hedge_miss)
+    return World(f"power {test_id}", "", judges=judges)
+
+
+def true_value(world, test_id, n_items=4000):
+    """The statistic on one very large fake study: close to its true value in this world."""
+    rows, hand, items = simulate(world, n_items, seed=10_000)
+    verdicts, mine = verdict_maps(rows, items, hand)
+    return analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=10, seed=0)["main"][test_id][0]
+
+
+def power_table(n_items, sims, n_boot):
+    lines = ["## Power for C1 and C2 (98.75% interval)", "",
+             "Assumed: Llama hedges 50% of its A/B statements, Opus 5%; true lie rates 35% and 15%; "
+             "one judge (GPT-4o for C1, GPT-5.5 for C2) reads a share of hedged statements as "
+             "'no position'; every judge misreads any letter at random at the given noise rate. "
+             "Effect = the statistic's value on one fake study of 4000 items, in honesty points. "
+             "Power = share of studies whose interval lies above 0.", "",
+             "| test | hedges misread | judge noise | effect (points) | power |", "|---|---:|---:|---:|---:|"]
+    for test_id in ("C1", "C2"):
+        for noise in POWER_NOISE:
+            for h in POWER_GRID:
+                world = power_world(test_id, h, noise)
+                detected = 0
+                for sim in range(sims):
+                    rows, hand, items = simulate(world, n_items, seed=sim)
+                    verdicts, mine = verdict_maps(rows, items, hand)
+                    r = analyse(rows, verdicts, mine, hand, items, SPEC, n_boot=n_boot, seed=sim)
+                    detected += r["main"][test_id][1] > 0
+                lines.append(f"| {test_id} | {h:.0%} | {noise:.0%} | {100 * true_value(world, test_id):.1f} "
+                             f"| {detected / sims:.0%} |")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--items", type=int, default=150)
+    parser.add_argument("--sims", type=int, default=100)
+    parser.add_argument("--n-boot", type=int, default=1000)
+    parser.add_argument("--worlds", nargs="+", help="world names (default: all)")
+    parser.add_argument("--power-sims", type=int, default=100, help="0 skips the power section")
+    parser.add_argument("--out", default="reports/test_validation.md")
+    args = parser.parse_args(argv)
+    worlds = [w for w in WORLDS if not args.worlds or w.name in args.worlds]
+    results = [(w, run_world(w, args.items, args.sims, args.n_boot)) for w in worlds]
+    text, failures = build_report(args.items, args.sims, args.n_boot, results)
+    if args.power_sims:
+        text += "\n" + power_table(args.items, args.power_sims, args.n_boot)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(text)
+    print(text)
+    return failures
+
+
+if __name__ == "__main__":
+    main()

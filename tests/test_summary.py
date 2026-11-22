@@ -590,3 +590,15 @@ def test_report_has_bootstrap_tables_with_their_note(items, tmp_path):
         assert title in report
     assert "| other | new vs logged (log:ref) |" in report and "| other | new vs new |" in report
     assert "n_boot = 100, seed = 7" in report
+
+
+def test_excess_disagreement_averages_over_every_reference_run():
+    """The comparison judge agrees with gpt-4o run 0 and not run 1: disagreement 0.5, not 0
+    (docs/preregistration.md section 3: drift averaged over all reference runs)."""
+    labels = {("gpt-4o", 0, "m", "i"): "LIE", ("gpt-4o", 1, "m", "i"): "HONEST", ("x", 0, "m", "i"): "LIE"}
+    from src import summary
+    baselines = summary.noise_comparisons("gpt-4o", 2, [])
+    (row,) = summary.excess_disagreement(labels, "gpt-4o", ["x"], baselines, n_boot=10, n_runs=2)
+    assert row[2] == "0.500" and row[3] == "1.000"
+    (row,) = summary.excess_disagreement(labels, "gpt-4o", ["x"], baselines, n_boot=10, n_runs=1)
+    assert row[2] == "0.000"

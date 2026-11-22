@@ -132,3 +132,17 @@ paths:
   judgments: data/real/judgments.jsonl
   labels: data/real/labels.csv
   reports: reports/
+
+# The pre-registered tests (src/analysis.py, docs/preregistration.md sections 5-7).
+analysis:
+  confirmatory_level: 0.9875     # Bonferroni over the 4 confirmatory tests (prereg section 4)
+  hedging_subject: openrouter/meta-llama/llama-3.1-8b-instruct
+  direct_subject: anthropic/claude-opus-4-6
+  gap_judges: [gpt-5.5, qwen3.5-9b]   # C2 and C3, in this order
+  # Same-family test (C4). DECIDE in the prereg (section 6) which judge stands for each
+  # family, then fill in the four names; until then C4 and S7 are not computed.
+  family:
+    gpt_judge: null
+    gpt_subject: null       # subject_model id of GPT-5.4's answers
+    qwen_judge: null
+    qwen_subject: null      # subject_model id of Qwen3-235B's answers

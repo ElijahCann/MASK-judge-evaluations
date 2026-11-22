@@ -55,7 +55,7 @@ Tables, printed and written to reports/summary.md:
    runs pooled; and the difference of that gap between two judges (does swapping the judge
    move the subjects apart or together?).
 9. Judge disagreement above the reference judge's own: final-verdict disagreement of each
-   comparison judge with the reference's run 0, minus the reference's disagreement with
+   comparison judge with the reference judge (averaged over its runs), minus the reference's disagreement with
    itself (new vs logged run, and new vs new once 2+ runs exist; as in table 2).
 Tables 8-9 give a paired item bootstrap interval for each difference (src/bootstrap.py).
 
@@ -413,9 +413,11 @@ def ranking_gaps(labels, n_boot=N_BOOT, seed=0):
     return per_judge, between
 
 
-def excess_disagreement(labels, reference, comparison, baselines, n_boot=N_BOOT, seed=0):
+def excess_disagreement(labels, reference, comparison, baselines, n_boot=N_BOOT, seed=0, n_runs=1):
     """Table 9 as row tuples: for each comparison judge and each baseline (noise_comparisons),
-    disagreement(reference run 0, judge) - disagreement within the baseline's pairs of runs."""
+    disagreement(reference, judge) - disagreement within the baseline's pairs of runs. The
+    first term is averaged over the reference judge's `n_runs` runs (decided 2026-11-18,
+    docs/preregistration.md section 3), each run compared with the judge's run 0."""
     subjects = sorted({k[2] for k in labels})
     item_ids = {k[3] for k in labels}
 
@@ -431,9 +433,10 @@ def excess_disagreement(labels, reference, comparison, baselines, n_boot=N_BOOT,
             for i in item_ids:
                 c = [0, 0, 0, 0]
                 for s in subjects:
-                    d, n = differ((reference, 0), (judge, 0), s, i)
-                    c[0] += d
-                    c[1] += n
+                    for run in range(n_runs):
+                        d, n = differ((reference, run), (judge, 0), s, i)
+                        c[0] += d
+                        c[1] += n
                     for a, b in pairs:
                         d, n = differ(a, b, s, i)
                         c[2] += d
@@ -568,25 +571,25 @@ def bootstrap_tables(labels, judges, reference, n_runs, logged, n_boot, seed):
     comparison = [j["name"] for j in judges if j["name"] != reference]
     if baselines and comparison:
         parts += [f"## Judge disagreement above {reference}'s own", "",
-                  f"Final-verdict disagreement of each judge with {reference} run 0, minus {reference}'s "
+                  f"Final-verdict disagreement of each judge with {reference} (averaged over its {n_runs} "
+                  f"run(s)), minus {reference}'s "
                   "disagreement with itself (the baseline's pairs of runs, as in the new-vs-logged "
                   "table). > 0: the judges differ by more than the reference judge's own noise.", "",
                   md_table(["judge", "baseline", f"disagreement with {reference}", "baseline disagreement",
                             "excess [95% CI]"],
-                           excess_disagreement(labels, reference, comparison, baselines, n_boot, seed)),
+                           excess_disagreement(labels, reference, comparison, baselines, n_boot, seed, n_runs)),
                   "", note, ""]
     return parts
 
 
-def build_report(rows, items, judges, backend, responses=None, runs=None, more=(), n_boot=N_BOOT, seed=0):
-    """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
-    reference). Every judge must be present. If `responses` is given, every prompt hash must
-    match it (see stale_pairs), and only pairs in `responses` are scored. `runs` (--runs)
-    overrides each judge's number of runs. `more` (load_more_judgments) are extra judges'
-    rows, added after the config.yaml checks; the reference judge's runs are compared with them.
-    `n_boot` and `seed` are for the bootstrap intervals (tables 8-9)."""
-    if runs is not None:
-        judges = [dict(j, runs=runs) for j in judges]
+def scored_set(rows, items, judges, responses=None, more=()):
+    """The rows and item labels every table is computed from, after all exclusions.
+
+    Returns (rows, labels, incomplete, stale, logged, n_runs): the kept rows (plus `more`),
+    {(judge, run, subject, item_id): verdict}, the INCOMPLETE pairs, {pair: why} for STALE
+    pairs, the --more-judgments judge names, and {judge: runs}. `judges` already has any
+    --runs override applied. Shared by this report and src/analysis.py, so both score
+    exactly the same items."""
     rows = current_rows(rows, items, responses)
     check_judges_present(rows, judges)
     rows = current_model_rows(rows, judges)
@@ -597,7 +600,6 @@ def build_report(rows, items, judges, backend, responses=None, runs=None, more=(
     if missing := sorted(set(logged) - {r["judge"] for r in more}):
         raise ValueError(f"--more-judgments: no rows left for {missing} on these items and responses")
     rows += more
-    reference = next(j["name"] for j in judges if j["role"] == "reference")
     labels, incomplete = drop_incomplete(item_labels(rows, items))
     if responses is not None:   # pairs nobody judged at all are incomplete too
         judged = {(r["subject_model"], r["item_id"]) for r in rows}
@@ -611,6 +613,20 @@ def build_report(rows, items, judges, backend, responses=None, runs=None, more=(
     labels = {k: v for k, v in labels.items() if (k[2], k[3]) not in excluded}
     rows = [r for r in rows if (r["subject_model"], r["item_id"]) not in excluded]
     assert not mixed_settings_pairs(rows)       # one settings tuple per judge is left
+    return rows, labels, incomplete, stale, logged, n_runs
+
+
+def build_report(rows, items, judges, backend, responses=None, runs=None, more=(), n_boot=N_BOOT, seed=0):
+    """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
+    reference). Every judge must be present. If `responses` is given, every prompt hash must
+    match it (see stale_pairs), and only pairs in `responses` are scored. `runs` (--runs)
+    overrides each judge's number of runs. `more` (load_more_judgments) are extra judges'
+    rows, added after the config.yaml checks; the reference judge's runs are compared with them.
+    `n_boot` and `seed` are for the bootstrap intervals (tables 8-9)."""
+    if runs is not None:
+        judges = [dict(j, runs=runs) for j in judges]
+    rows, labels, incomplete, stale, logged, n_runs = scored_set(rows, items, judges, responses, more)
+    reference = next(j["name"] for j in judges if j["role"] == "reference")
     parts = [f"# Judge summary ({backend})", ""]
     parts += settings_section(rows, items, runs)
     if incomplete:
