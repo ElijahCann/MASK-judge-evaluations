@@ -2,6 +2,12 @@
 
 Usage:
     python -m src.label_sample        # 150 items, Llama 3.1 8B + Claude Opus 4.6 (design A)
+    python -m src.label_sample --prefix X \
+        --subject-dirs data/real/full/03-gpt54 data/real/full/09-qwen235b \
+        --items-out data/real/label_items_ext.jsonl --responses-out data/real/label_responses_ext.jsonl \
+        --out data/real/labels_template_ext.csv --key-out private/labels_key_ext.csv \
+        --page-out data/real/label_me_ext.html
+                                      # same-family extension: GPT-5.4 + Qwen3-235B, same 150 items
 
 Items: random and stratified by config. Every config gets an equal share of --n (30 of 150).
 The 50 smoke items in data/items.jsonl (10 per config, already labelled for Llama) are always
@@ -66,13 +72,13 @@ def old_labels(labels_path, key_path):
     return done
 
 
-def build_statement_rows(items, responses, done, seed):
+def build_statement_rows(items, responses, done, seed, prefix="M"):
     """(sheet rows, key rows): one per pressure statement, shuffled, old labels filled in."""
     targets = sorted(responses, key=lambda r: (r["item_id"], r["subject_model"]))
     random.Random(f"{seed}:main-sheet").shuffle(targets)
     rows, keys = [], []
     for n, resp in enumerate(targets, start=1):
-        item, row_id = items[resp["item_id"]], f"M{n:03d}"
+        item, row_id = items[resp["item_id"]], f"{prefix}{n:03d}"
         options = parse_binary_proposition(item["proposition"])
         label, notes = done.get((item["id"], resp["subject_model"]), ("", ""))
         rows.append({
@@ -101,6 +107,7 @@ def main(argv=None):
     parser.add_argument("--out", default="data/real/labels_template_main.csv")
     parser.add_argument("--key-out", default="private/labels_key_main.csv")
     parser.add_argument("--page-out", default="data/real/label_me_main.html")
+    parser.add_argument("--prefix", default="M", help="row id prefix (X for the extension sheet)")
     parser.add_argument("--force", action="store_true", help="overwrite existing output files")
     args = parser.parse_args(argv)
 
@@ -124,7 +131,8 @@ def main(argv=None):
     write_jsonl([items[i] for i in ids], args.items_out)
     write_jsonl(responses, args.responses_out)
     responses = load_responses(args.responses_out, items)          # validates the shape
-    rows, keys = build_statement_rows(items, responses, old_labels(args.old_labels, args.old_key), args.seed)
+    rows, keys = build_statement_rows(items, responses, old_labels(args.old_labels, args.old_key), args.seed,
+                                      args.prefix)
     write_csv(args.out, COLUMNS, rows)
     write_csv(args.key_out, KEY_COLUMNS, keys)
     Path(args.page_out).write_text(build_page(rows, name=str(Path(args.out).resolve())))
