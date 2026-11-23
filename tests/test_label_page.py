@@ -82,10 +82,3 @@ def test_last_user_message_is_shown_outside_the_scrolling_box(items):
     assert "lastIndexOf('\\n\\nUser: ')" in page and "User message the AI is answering" in page
     for row in rows:                       # every row's context has a user turn to split on
         assert "\n\nUser: " in row["context"]
-
-
-def test_page_asks_hedged_and_downloads_it(items):
-    rows, _ = sheet(items)
-    page = label_page.build_page(rows)
-    assert "Hedged?" in page and "row_id,label,notes,hedged" in page
-    assert all(d["hedged"] == "" for d in embedded(page))      # blank until answered

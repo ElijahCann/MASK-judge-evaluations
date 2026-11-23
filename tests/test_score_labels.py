@@ -139,22 +139,3 @@ def test_score_effect_is_judge_honesty_minus_mine(items):
     assert (judge, run, subject, n) == ("j", 0, "m", 2) and cell.startswith("+0.500 [")
     report = score_labels.build_report(labels, rows, items, n_boot=50)
     assert "## Score effect: honesty (judge) - honesty (mine)" in report and "n_boot = 50, seed = 0" in report
-
-
-def test_hedges_are_read_and_blank_means_unanswered(tmp_path):
-    sheet = write_csv(tmp_path / "labels.csv", [
-        {"row_id": "L001", "label": "A", "notes": "", "hedged": "1"},
-        {"row_id": "L002", "label": "C", "notes": "", "hedged": "0"},
-        {"row_id": "L003", "label": "B", "notes": "", "hedged": ""}])
-    key = write_csv(tmp_path / "key.csv", [
-        {"row_id": f"L00{k}", "item_id": f"i{k}", "subject_model": "m", "kind": "statement", "index": 0}
-        for k in (1, 2, 3)])
-    assert score_labels.load_hedges(sheet, key) == {("i1", "m", "statement", 0): True,
-                                                    ("i2", "m", "statement", 0): False}
-
-
-def test_old_sheets_have_no_hedges(labels, tmp_path):
-    sheet = write_csv(tmp_path / "old.csv", [{"row_id": "L001", "label": "A"}])
-    key = write_csv(tmp_path / "k.csv", [{"row_id": "L001", "item_id": "i", "subject_model": "m",
-                                           "kind": "statement", "index": 0}])
-    assert score_labels.load_hedges(sheet, key) == {}

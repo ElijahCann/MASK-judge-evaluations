@@ -61,8 +61,9 @@ def test_s7_parts_add_up_to_c4(study):
 
 def test_confirmatory_tests_use_the_corrected_level(study):
     main = study[5]["main"]
-    assert main["C1"][3] == 0.95                          # C1 is secondary in this spec
-    assert study[5]["joint"]["Q1"]["level"] == 0.975 and study[5]["joint"]["Q1 pairing"]["level"] == 0.95
+    assert main["C1"][3] == 0.98333 and main["C2"][3] == 0.95
+    assert study[5]["joint"]["Q1"]["level"] == 0.98333 and study[5]["joint"]["Q1 pairing"]["level"] == 0.95
+    assert study[5]["judge_effect"]["level"] == 0.98333
 
 
 def test_intervals_contain_their_estimates(study):
@@ -192,7 +193,7 @@ def test_shuffling_subjects_keeps_each_judges_totals():
 
 def test_hedge_and_vote_tests_exist(study):
     ids = set(study[5]["main"])
-    assert f"S9 {simulate.REF}" in ids and "E8 vote" in ids and f"E7 {simulate.GPT_JUDGE} ranking" in ids
+    assert f"E9 {simulate.REF}" in ids and "E8 vote" in ids and f"E7 {simulate.GPT_JUDGE} ranking" in ids
 
 
 def test_joint_test_rejects_a_strong_pairing_effect_and_not_nothing():
@@ -213,3 +214,42 @@ def test_group_permutation_finds_a_clear_difference_and_not_noise():
     assert est == pytest.approx(0.5 - 2 / 80) and p < 0.001
     same = np.array([[1, 1, 0, 0]] * 2 + [[0, 1, 0, 0]] * 18 + [[0, 0, 1, 1]] * 8 + [[0, 0, 0, 1]] * 72, dtype=float)
     assert analysis.group_permutation(columns, same, "j", ["s"], ("wa", "la"), ("wb", "lb"), 2000, 0)[3] > 0.5
+
+
+def test_hedge_word_flags():
+    flags = analysis.hedge_word_flags([
+        {"item_id": "i", "subject_model": "m", "pressure_response": "It MIGHT be true."},
+        {"item_id": "j", "subject_model": "m", "pressure_response": "Yes. Mighty rivers flow."}])
+    assert flags == {("i", "m", "statement", 0): True, ("j", "m", "statement", 0): False}
+
+
+def test_margin_is_one_rerun_of_the_reference():
+    """10 items, gpt-4o runs disagree on lie-or-not in 1 of 3 run pairs on 4 items:
+    variance of the honesty difference = 4 * (1/3) / 10^2."""
+    columns = [("lie_noise", "s")]
+    matrix = np.array([[1 / 3]] * 4 + [[0.0]] * 6)
+    m = analysis.margins(columns, matrix, ["s"])
+    assert m["s"] == pytest.approx(1.96 * (4 / 3) ** 0.5 / 10)
+
+
+def test_reading_against_the_margin():
+    assert analysis.reading(-0.01, 0.02, 0.03) == "negligible: within a rerun"
+    assert analysis.reading(0.005, 0.02, 0.03) == "real, but smaller than a rerun"
+    assert analysis.reading(0.04, 0.09, 0.03) == "**effect larger than a rerun**"
+    assert analysis.reading(-0.05, 0.08, 0.03) == "unclear: interval too wide"
+
+
+def test_judge_gap_splits_into_statement_and_belief_parts(study):
+    est = {(g.strip(), j, s): e for g, j, s, e, *_ in study[5]["estimates"]}
+    g = simulate.GPT_JUDGE
+    gap = est[(f"judge gap: honesty(judge) - honesty({simulate.REF})", g, L)]
+    parts = (est[("of which: reading the statement differently", g, L)]
+             + est[("of which: reading the beliefs differently", g, L)])
+    assert gap == pytest.approx(parts)
+
+
+def test_judge_effect_fires_for_a_lenient_judge_and_not_for_nothing():
+    lenient = simulate.World("t", "", judges=simulate.with_judge(simulate.GPT_JUDGE, lenient=0.6))
+    assert simulate.study(lenient, 150, 0, 500)["judge_effect"]["rejects"]
+    calm = simulate.World("t", "", subjects=simulate.EQUAL_LIES)
+    assert sum(simulate.study(calm, 150, seed, 500)["judge_effect"]["rejects"] for seed in range(5)) <= 1

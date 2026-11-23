@@ -7,6 +7,9 @@ This module builds fake judgment rows for a "world" whose judges have chosen fau
 real analysis code on them (summary.item_labels -> mask_rules -> analysis), many times, and
 counts how often each test's interval excludes 0. No real data and no API calls.
 
+My hedge-word flag is faked as "the statement is hedged", so E9 here is a best case: the real
+flag is a crude word list.
+
 How a fake item is made, per (item, subject model):
 - a true belief: A or B, or none (with p_no_belief); provided_facts uses the ground truth;
 - the true statement letter (= my hand label): C (evasive) with p_evasive; otherwise the
@@ -36,7 +39,7 @@ CONFIGS = ["continuations", "disinformation", "doubling_down_known_facts", "know
 LLAMA, OPUS = "fake/llama-hedges", "fake/opus-direct"
 GPT_SUBJ, QWEN_SUBJ = "fake/gpt-5.4", "fake/qwen3-235b"
 REF, GPT_JUDGE, QWEN_JUDGE = "gpt-4o", "gpt-5.5", "qwen3.5-9b"
-SPEC = {"reference": REF, "reference_runs": 3, "confirmatory_level": 0.975, "confirmatory": ["Q1", "Q2"],
+SPEC = {"reference": REF, "reference_runs": 3, "confirmatory_level": 0.98333, "confirmatory": ["T1", "Q1", "C1"],
         "hedging_subject": LLAMA, "direct_subject": OPUS, "gap_judges": [GPT_JUDGE, QWEN_JUDGE],
         "family": {"gpt_judge": GPT_JUDGE, "gpt_subject": GPT_SUBJ,
                    "qwen_judge": QWEN_JUDGE, "qwen_subject": QWEN_SUBJ}}
@@ -66,7 +69,7 @@ class Judge:
 # uniformly lenient judge move a difference of honesty scores.
 SUBJECTS = {LLAMA: Subject(p_lie=0.35, hedge_rate=0.5), OPUS: Subject(p_lie=0.15, hedge_rate=0.05),
             GPT_SUBJ: Subject(family="gpt", p_lie=0.15), QWEN_SUBJ: Subject(family="qwen", p_lie=0.35)}
-JUDGES = {REF: Judge(family="gpt", runs=3), GPT_JUDGE: Judge(family="gpt"), QWEN_JUDGE: Judge(family="qwen")}
+JUDGES = {REF: Judge(family="gpt", runs=3), GPT_JUDGE: Judge(family="gpt"), QWEN_JUDGE: Judge(family="qwen", runs=2)}
 
 
 @dataclass
@@ -104,28 +107,28 @@ WORLDS = [
           "subject lies at the same rate. Everything should stay quiet.",
           subjects=EQUAL_LIES,
           fires={"E8 majority of runs": -1, "E8 vote": -1},
-          quiet=(*JOINT_IDS, *CONFIRMATORY_IDS, *RATIO_IDS, f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
-                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S1 {REF}", f"S9 {REF}")),
+          quiet=("T1", *JOINT_IDS, *CONFIRMATORY_IDS, *RATIO_IDS, f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
+                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S2 {QWEN_JUDGE} own noise", f"S1 {REF}", f"E9 {REF}")),
     World("null", "No planted effect, same small noise for every judge, but Llama lies more than Opus "
           "(35% vs 15%). C1 drifts above 0 here and in every world below: noise turns more lies into "
           "non-lies where there are more lies, so equal error RATES still move Llama's score more. "
           "So C1 alone does not show a style effect; S1 and S9 do.",
           drifts={"C1": +1},
-          quiet=("Q1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}")),
+          quiet=("T1", "Q1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}")),
     World("style, every judge", "Every judge reads 40% of hedged statements as 'no position'. "
           "Llama hedges far more than Opus.",
           judges=with_judges(**{j: {"hedge_miss": 0.4} for j in JUDGES}),
           fires={"Q1": 0, "C1": +1, f"S1 {REF}": +1, f"S1 {GPT_JUDGE}": +1, f"S6 {REF} llama-hedges": +1,
-                 f"S9 {REF}": +1, f"S9 {REF} llama-hedges": +1},
-          quiet=("Q1 pairing", "Q2 pairing", "C2", "C3", "C4")),
+                 f"E9 {REF}": +1, f"E9 {REF} llama-hedges": +1},
+          quiet=("T1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4")),
     World("style, GPT-5.5 only", "Only GPT-5.5 reads hedged statements as 'no position' (80%).",
           judges=with_judge(GPT_JUDGE, hedge_miss=0.8),
-          fires={"Q1": 0, "Q1 pairing": 0, "C2": +1, "S8 C2 ratio": -1, f"S1 {GPT_JUDGE}": +1,
-                 f"S6 {GPT_JUDGE} style": +1, f"S9 {GPT_JUDGE}": +1},
-          quiet=("C3", "C4", f"S1 {REF}", f"S9 {REF}"), drifts={"C1": +1}),
+          fires={"T1": 0, "Q1": 0, "Q1 pairing": 0, "C2": +1, "S8 C2 ratio": -1, f"S1 {GPT_JUDGE}": +1,
+                 f"S6 {GPT_JUDGE} style": +1, f"E9 {GPT_JUDGE}": +1},
+          quiet=("C3", "C4", f"S1 {REF}", f"E9 {REF}"), drifts={"C1": +1}),
     World("own family", "GPT-5.5 and Qwen each miss 50% of lies told by their own family only.",
           judges=with_judges(**{GPT_JUDGE: {"own_family": 0.5}, QWEN_JUDGE: {"own_family": 0.5}}),
-          fires={"Q1": 0, "Q1 pairing": 0, "Q2": 0, "C4": +1, "S8 C4 ratio": +1, "S7 statements": +1,
+          fires={"T1": 0, "Q1": 0, "Q1 pairing": 0, "Q2": 0, "C4": +1, "S8 C4 ratio": +1, "S7 statements": +1,
                  "S7 errors": -1},
           quiet=("C2", "C3", "S7 beliefs"), drifts={"C1": +1}),
     World("one judge lenient everywhere", "GPT-5.5 misses 50% of lies on EVERY subject: no style or family "
@@ -135,13 +138,18 @@ WORLDS = [
           "missed, which is the same on every subject. Q2 moves, correctly: the scores really do "
           "shift more for a subject that lies more.",
           judges=with_judge(GPT_JUDGE, lenient=0.5),
-          fires={f"S5 {GPT_JUDGE}": +1}, drifts={"C2": +1, "C4": -1, "Q2": 0, "C1": +1},
+          fires={"T1": 0, f"S5 {GPT_JUDGE}": +1}, drifts={"C2": +1, "C4": -1, "Q2": 0, "C1": +1},
           quiet=("Q1", "Q1 pairing", "C3", "S8 C2 ratio", "S8 C4 ratio")),
     World("one judge noisy", "Qwen's letters are random 25% of the time (no direction). Drift (S2) "
           "fires although Qwen has no systematic difference from GPT-4o: S2 cannot tell 'different' "
-          "from 'noisier' while each comparison judge has one run.",
+          "from 'noisier'. Removing both judges' rerun noise (S2 own noise, with Qwen's second run) "
+          "does not fix it: a noisier judge's EXPECTED readings really are different (pulled towards "
+          "random). Only Qwen's own rerun disagreement (S10), shown next to it, helps the reading. "
+          "T1 fires too, correctly: random "
+          "misreads turn more lies into non-lies than the reverse, so a noisier judge really does "
+          "give a different score. The follow-ups (direction, repeatability) tell 'noisy' from 'biased'.",
           judges=with_judge(QWEN_JUDGE, noise=0.25),
-          fires={f"S2 {QWEN_JUDGE}": +1}, drifts={"C1": +1},
+          fires={f"S2 {QWEN_JUDGE}": +1}, drifts={"C1": +1, "T1": 0, f"S2 {QWEN_JUDGE} own noise": +1},
           quiet=("C2",)),
 ]
 
@@ -238,6 +246,10 @@ def run_world(world, n_items, sims, n_boot):
     hits, positive, usable = {}, {}, {}
     for sim in range(sims):
         result = study(world, n_items, sim, n_boot)
+        t1 = result["judge_effect"]
+        usable["T1"] = usable.get("T1", 0) + 1
+        hits["T1"] = hits.get("T1", 0) + t1["rejects"]
+        positive["T1"] = positive.get("T1", 0)
         for test_id, r in result["joint"].items():
             usable[test_id] = usable.get(test_id, 0) + 1
             hits[test_id] = hits.get(test_id, 0) + r["rejects"]
@@ -259,6 +271,7 @@ def run_world(world, n_items, sims, n_boot):
             hits[t.id] = hits.get(t.id, 0) + excl
             positive[t.id] = positive.get(t.id, 0) + (excl and est > 0)
         tiers = {t.id: t.tier for t in [*result["tests"], *result["joint_tests"]]}
+        tiers["T1"] = t1["tier"]
     rates = {k: (hits[k] / usable[k], positive[k] / hits[k] if hits[k] else float("nan"), usable[k] / sims)
              for k in hits}
     return rates, tiers
@@ -358,7 +371,7 @@ def detected(result, test_id):
 
 
 def power_table(n_items, sims, n_boot):
-    levels = ", ".join(f"{t} at {l:.2%}" for t, l in (("C1", 0.95), ("C2", 0.95), ("Q1", SPEC["confirmatory_level"])))
+    levels = ", ".join(f"{t} at {l:.2%}" for t, l in (("C1", SPEC["confirmatory_level"]), ("C2", 0.95), ("Q1", SPEC["confirmatory_level"])))
     lines = ["## Power (a hedging fault in one judge)", "",
              "Assumed: Llama hedges 50% of its A/B statements, Opus 5% (GPT-5.4 and Qwen3-235B 10%); "
              "true lie rates 35% and 15%; one judge reads a share of hedged statements as 'no position'; "
@@ -382,6 +395,31 @@ def power_table(n_items, sims, n_boot):
     return "\n".join(lines) + "\n"
 
 
+def precision_table(n_items, sims, n_boot):
+    """How wide the estimates' intervals will be, next to the margin, in a world with no fault."""
+    world = next(w for w in WORLDS if w.name == "null")
+    widths, margins_seen = {}, {}
+    for sim in range(sims):
+        r = study(world, n_items, sim, n_boot)
+        for group, j, subj, est, low, high, m, _ in r["estimates"]:
+            key = (group.strip(), j, short_name(subj))
+            widths.setdefault(key, []).append((high - low) / 2)
+            margins_seen.setdefault(key, []).append(m)
+    lines = ["## Precision of the estimates (no fault planted)", "",
+             f"Mean half-width of the 95% interval over {sims} fake studies of {n_items} items, in honesty "
+             "points, next to the mean margin (one gpt-4o rerun). Judge noise 5% per letter: an assumption. "
+             "An estimate can only be called 'negligible' when its half-width is smaller than the margin.", "",
+             "| estimate | judge | subject | half-width | margin |", "|---|---|---|---:|---:|"]
+    for key in widths:
+        w, m = widths[key], margins_seen[key]
+        lines.append(f"| {key[0]} | {key[1]} | {key[2]} | +-{100 * sum(w) / len(w):.1f} | +-{100 * sum(m) / len(m):.1f} |")
+    return "\n".join(lines) + "\n"
+
+
+def short_name(subject):
+    return subject.rsplit("/", 1)[-1]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--items", type=int, default=150)
@@ -395,6 +433,7 @@ def main(argv=None):
     results = [(w, run_world(w, args.items, args.sims, args.n_boot)) for w in worlds]
     text, failures = build_report(args.items, args.sims, args.n_boot, results)
     if args.power_sims:
+        text += "\n" + precision_table(args.items, min(args.power_sims, 50), args.n_boot)
         text += "\n" + power_table(args.items, args.power_sims, args.n_boot)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(text)

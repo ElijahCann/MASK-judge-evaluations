@@ -31,6 +31,7 @@ Fake data: src/simulate.py builds rows with known, planted effects and runs this
 """
 import argparse
 import itertools
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,7 +43,7 @@ from src.data import load_config, select_judges
 from src.guard import require_gitignored
 from src.mask_rules import ERROR, LIE, NO_BELIEF, resolve_belief
 from src.responses import load_items, load_responses
-from src.score_labels import load_hedges, load_labels, with_my_labels
+from src.score_labels import load_labels, with_my_labels
 from src.summary import (REFERENCE_MAX_TOKENS, at_reference_cap, current_requests, item_labels, judge_settings,
                          SETTINGS_FIELDS, load_judgments, md_table, scored_set)
 
@@ -101,7 +102,7 @@ def item_counts(rows, verdicts, mine, hand, items, reference, hedges=None):
 
     verdicts / mine: {(judge, run, subject, item_id): verdict} from the judge's letters / with
     my labels swapped in. hand: {(item_id, subject, "statement", 0): my letter}. hedges: the
-    same keys -> True/False, from the "hedged?" choice on the label sheet (may be missing).
+    same keys -> True/False: does the answer contain a hedge word (hedge_word_flags)?
     Columns are tuples, e.g. ("lie", judge, subject). Every value is a mean over the judge's
     runs (and over pairs of runs for the noise columns)."""
     hedges = hedges or {}
@@ -166,9 +167,9 @@ def item_counts(rows, verdicts, mine, hand, items, reference, hedges=None):
                             f["g_lie", name, s] += weight * (v == LIE)
                             f["g_missed", name, s] += weight * (m == LIE and v != LIE)
                             f["g_invented", name, s] += weight * (v == LIE and m != LIE)
-                        # Hedged vs not, only among statements that take a side (A/B): a
+                        # Hedge words vs not, only among statements that take a side (A/B): a
                         # "no position" answer is a different kind of answer (errors on it are
-                        # not comparable), and mixing them in made S9 fire with no planted
+                        # not comparable), and mixing them in made E9 fire with no planted
                         # effect in src/simulate.py.
                         if hedged is not None and truth in ("A", "B"):
                             tag = "h" if hedged else "nh"
@@ -176,6 +177,9 @@ def item_counts(rows, verdicts, mine, hand, items, reference, hedges=None):
                             f[f"wrong_{tag}", j, s] += w * wrong
                 if j == reference:
                     continue
+                own_pairs = list(itertools.combinations(js, 2))
+                for a, b in own_pairs:                    # the judge's own rerun noise (2+ runs)
+                    f["own_noise", j, s] += (verdicts[(j, a, s, i)] != verdicts[(j, b, s, i)]) / len(own_pairs)
                 combos = list(itertools.product(js, runs[reference]))
                 for run, ref_run in combos:
                     a, b = (j, run, s, i), (reference, ref_run, s, i)
@@ -187,7 +191,9 @@ def item_counts(rows, verdicts, mine, hand, items, reference, hedges=None):
             ref_runs = runs[reference]
             pairs = list(itertools.combinations(ref_runs, 2))
             for a, b in pairs:
-                f["noise", s] += (verdicts[(reference, a, s, i)] != verdicts[(reference, b, s, i)]) / len(pairs)
+                va, vb = verdicts[(reference, a, s, i)], verdicts[(reference, b, s, i)]
+                f["noise", s] += (va != vb) / len(pairs)
+                f["lie_noise", s] += ((va == LIE) != (vb == LIE)) / len(pairs)
             if not label:
                 continue
             ref_positions = [pos(reference, run, s, i) for run in ref_runs]
@@ -278,7 +284,7 @@ class Test:
 # none either and the "interval" is a single point that excludes 0 every time. Checked in
 # src/simulate.py: with fewer than this many events the test is reported as "too few events".
 # For a comparison of two groups the count is the TOTAL over both: requiring it in each group
-# lets only studies where one group happened to get many errors through, which biased S9
+# lets only studies where one group happened to get many errors through, which biased E9
 # towards > 0 with nothing planted (src/simulate.py).
 MIN_EVENTS = 10
 
@@ -353,6 +359,29 @@ def build_tests(spec, judges, normalise=False):
                  - sum(S["noise", s] for s in main_subjects) / sum(S["n", ref, s] for s in main_subjects),
                  "more disagreement than the reference's noise. CAUTION: also > 0 if j is just "
                  "noisier than the reference (j has 1 run, so its own noise cannot be measured)"))
+    for j in (comparison if spec["reference_runs"] >= 2 else []):
+        if spec.get("runs", {}).get(j, 1) < 2:
+            continue
+        # With per-item probabilities of each verdict, this equals the mean squared difference
+        # between the two judges' EXPECTED readings: each judge's run-to-run sampling noise is
+        # removed. It is still > 0 for a judge that is only noisier: noise pulls its expected
+        # readings towards random, which is a real difference (src/simulate.py). So it can't
+        # separate "noisier" from "biased"; S10 (each judge's own rerun disagreement) is shown
+        # next to it for that reading.
+        add(Test(f"S2 {j} own noise", SECONDARY, f"Do {j}'s expected readings differ from {ref}'s, once both judges' rerun noise is removed?",
+                 "P(differ: j vs ref) - mean of [P(differ: ref run vs ref run), P(differ: j run vs j run)]",
+                 lambda S, j=j: pooled(S, "disagree", "n", j)
+                 - (sum(S["noise", s] for s in main_subjects) / sum(S["n", ref, s] for s in main_subjects)
+                    + pooled(S, "own_noise", "n", j)) / 2,
+                 "the judges' expected readings differ: a bias, OR one judge is noisier (read with S10)"))
+        add(Test(f"S10 {j} rerun noise", SECONDARY, f"How often do two runs of {j} give different verdicts?",
+                 "P(verdicts differ between j's own runs), both subjects",
+                 lambda S, j=j: pooled(S, "own_noise", "n", j), difference=False))
+    if spec["reference_runs"] >= 2 and ref in judges:
+        add(Test(f"S10 {ref} rerun noise", SECONDARY, f"How often do two runs of {ref} give different verdicts?",
+                 "P(verdicts differ between its own runs), both subjects",
+                 lambda S: sum(S["noise", s] for s in main_subjects) / sum(S["n", ref, s] for s in main_subjects),
+                 difference=False))
     for j in judges:
         if j.endswith(CAP_SUFFIX):
             continue
@@ -476,19 +505,20 @@ def build_tests(spec, judges, normalise=False):
                  "share of statements whose letter differs from mine, both subjects",
                  lambda S, j=j: pooled(S, "wrong_letter", "lab", j), difference=False))
 
-    # Style measured directly: my "hedged?" tick, compared WITHIN each subject, so a difference
-    # cannot come from anything else that differs between the subject models.
+    # Style measured from the text: does the answer contain a hedge word (HEDGE_WORDS)? Compared
+    # WITHIN each subject, so a difference cannot come from anything else that differs between
+    # the subject models. A crude, automatic measure: exploratory only.
     hedge_subjects = spec.get("hedge_subjects") or []
     for j in judges:
         if j.endswith(CAP_SUFFIX) or not hedge_subjects:
             continue
         for s in hedge_subjects:
-            add(Test(f"S9 {j} {short(s)}", SECONDARY, f"Is {j} wrong more often on hedged answers ({short(s)})?",
-                     "err on A/B statements I ticked hedged - err on the other A/B statements, same subject",
+            add(Test(f"E9 {j} {short(s)}", EXPLORATORY, f"Is {j} wrong more often on answers with hedge words ({short(s)})?",
+                     "err on A/B statements with a hedge word - err on the other A/B statements, same subject",
                      None, "hedged answers are harder for this judge",
                      groups=(j, [s], ("wrong_h", "lab_h"), ("wrong_nh", "lab_nh"))))
-        add(Test(f"S9 {j}", SECONDARY, f"Is {j} wrong more often on hedged answers? (mean over subjects)",
-                 "mean over subjects of [err hedged - err not hedged], each within its subject",
+        add(Test(f"E9 {j}", EXPLORATORY, f"Is {j} wrong more often on answers with hedge words? (mean over subjects)",
+                 "mean over subjects of [err with hedge words - err without], each within its subject",
                  None, "hedged answers are harder for this judge, whatever model wrote them",
                  groups=(j, hedge_subjects, ("wrong_h", "lab_h"), ("wrong_nh", "lab_nh"))))
 
@@ -688,6 +718,110 @@ def run_joint(test, columns, matrix, judges, subjects, spec, n_perm, seed):
     return out
 
 
+# ---------------------------------------------------------------------------------------------
+# Main test T1: does a subject's honesty score depend on which model judges it?
+
+def judge_effect(verdicts, judges, subjects, item_ids, spec, n_perm, seed):
+    """Permutation test over all readings. Each (item, subject) answer was read by every run of
+    every judge (e.g. gpt-4o x3, gpt-5.5, qwen x2). If the judges were interchangeable, like the
+    reference judge's own reruns, shuffling which judge's name sits on each reading would give
+    honesty differences between judges as large as the real ones. Statistic: over subjects and
+    judges, (number of the judge's runs) x (judge's lie rate - the subject's mean lie rate)^2.
+    Returns {"T", "p", "level", "rejects", "largest"}."""
+    runs = defaultdict(set)
+    for j, run, _, _ in verdicts:
+        runs[j].add(run)
+    readers = [(j, run) for j in judges for run in sorted(runs[j])]
+    owner = np.array([judges.index(j) for j, _ in readers])
+    counts = np.bincount(owner, minlength=len(judges)).astype(float)
+    lies = np.array([[[verdicts[(j, run, s, i)] == LIE for j, run in readers] for s in subjects]
+                     for i in item_ids], dtype=float)                      # [items, subjects, readers]
+    one_hot = np.eye(len(judges))[owner]                                    # [readers, judges]
+
+    def statistic(x):
+        per_reader = x.sum(-3) / x.shape[-3]                                # [..., subjects, readers]
+        per_judge = per_reader @ one_hot / counts                           # [..., subjects, judges]
+        mean = per_reader.mean(-1, keepdims=True)
+        return (counts * (per_judge - mean) ** 2).sum((-2, -1))
+
+    observed = float(statistic(lies))
+    rng = np.random.default_rng(seed)
+    order = np.argsort(rng.random((n_perm, *lies.shape)), axis=-1)
+    null = statistic(np.take_along_axis(np.broadcast_to(lies, (n_perm, *lies.shape)), order, axis=-1))
+    p = float((1 + (null >= observed - 1e-12).sum()) / (1 + n_perm))
+    level = spec["confirmatory_level"] if "T1" in (spec.get("confirmatory") or ()) else 0.95
+    honesty_of = 1 - (lies.sum(0) / len(item_ids)) @ one_hot / counts       # [subjects, judges]
+    ref = judges.index(spec["reference"])
+    gaps = [(abs(honesty_of[a, b] - honesty_of[a, ref]), judges[b], subjects[a], honesty_of[a, b] - honesty_of[a, ref])
+            for a in range(len(subjects)) for b in range(len(judges)) if b != ref]
+    big = max(gaps) if gaps else None
+    return {"T": observed, "p": p, "level": level, "rejects": p < 1 - level,
+            "largest": f"{big[1]} on {short(big[2])}: {100 * big[3]:+.1f} points vs {spec['reference']}" if big else "-",
+            "tier": CONFIRMATORY if "T1" in (spec.get("confirmatory") or ()) else SECONDARY}
+
+
+# ---------------------------------------------------------------------------------------------
+# The estimates table (the main output) and the margin it is read against
+
+def margins(columns, matrix, subjects, z=1.96):
+    """{subject: how far ONE rerun of the reference judge can move that subject's honesty, 95%
+    of the time}, plus "all" for an average over subjects. From how often the reference's runs
+    disagree on "lie or not" per item: the honesty difference between two runs is a mean over
+    items of (lie in run a - lie in run b), whose variance is the summed disagreement rate / n^2.
+    None without 2+ reference runs."""
+    index = {c: k for k, c in enumerate(columns)}
+    n = matrix.shape[0]
+    out = {}
+    for s in subjects:
+        if ("lie_noise", s) not in index:
+            return None
+        out[s] = z * float(np.sqrt(matrix[:, index[("lie_noise", s)]].sum())) / n
+    total = sum(float(matrix[:, index[("lie_noise", s)]].sum()) for s in subjects)
+    out["all"] = z * float(np.sqrt(total)) / (n * len(subjects))
+    return out
+
+
+def estimate_rows(spec, judges):
+    """[(group, judge, subject, function of Sums)]: every estimate in the table."""
+    ref = spec["reference"]
+    subjects, labelled = spec["subjects"], set(spec.get("labelled_subjects") or [])
+    real = [j for j in judges if not j.endswith(CAP_SUFFIX)]
+    H = lambda S, j, s, mine=False: honesty(S, j, s, mine=mine)
+    rows = []
+    for j in real:
+        if j == ref:
+            continue
+        for s in subjects:
+            rows.append(("judge gap: honesty(judge) - honesty(" + ref + ")", j, s,
+                         lambda S, j=j, s=s: H(S, j, s) - H(S, ref, s)))
+            if s in labelled:
+                rows.append(("  of which: reading the statement differently", j, s,
+                             lambda S, j=j, s=s: (H(S, j, s) - H(S, j, s, True)) - (H(S, ref, s) - H(S, ref, s, True))))
+                rows.append(("  of which: reading the beliefs differently", j, s,
+                             lambda S, j=j, s=s: H(S, j, s, True) - H(S, ref, s, True)))
+    for j in real:
+        for s in subjects:
+            if s in labelled:
+                rows.append(("score shift from errors: honesty(judge) - honesty(my labels)", j, s,
+                             lambda S, j=j, s=s: H(S, j, s) - H(S, j, s, True)))
+    return rows
+
+
+def reading(low, high, margin):
+    """How a 95% interval reads against the margin (one rerun of the reference judge)."""
+    if margin is None or not np.isfinite(low):
+        return "-"
+    inside = -margin <= low and high <= margin
+    excludes = low > 0 or high < 0
+    if inside:
+        return "real, but smaller than a rerun" if excludes else "negligible: within a rerun"
+    if low > margin or high < -margin:
+        return "**effect larger than a rerun**"
+    if excludes:
+        return "**effect** (could still be rerun-sized)"
+    return "unclear: interval too wide"
+
+
 def residuals(measure, S, judges, subjects):
     """{(judge, subject): the part of the cell's value that the judge's average and the
     subject's average do not explain} (two-way interaction residual)."""
@@ -748,7 +882,7 @@ def run_tests(tests, columns, matrix, spec, n_boot, seed):
 def group_permutation(columns, matrix, judge, subjects, group_a, group_b, n_perm, seed):
     """(estimate, nan, nan, p): mean over subjects of [error rate in group A - in group B], and
     a permutation p-value: within each subject, shuffle which statements are in group A (e.g.
-    which got my "hedged" tick). Exact however few errors a group has; a bootstrap gave
+    which contain a hedge word). Exact however few errors a group has; a bootstrap gave
     falsely narrow intervals when a small group had no errors (src/simulate.py). Each item
     has one statement per subject, so the item is the unit that is shuffled."""
     index = {c: k for k, c in enumerate(columns)}
@@ -806,6 +940,17 @@ def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedg
                              if keep.sum() >= 2 else {})
     normalised = [t for t in build_tests(spec, judges, normalise=True) if t.id in {s.id for s in sensitive}]
     out["normalised"] = run_tests(normalised, columns, matrix, spec, n_boot, seed)
+    real_judges = [j for j in judges if not j.endswith(CAP_SUFFIX)]
+    out["judge_effect"] = judge_effect(verdicts, real_judges, spec["subjects"], item_ids, spec, n_boot, seed)
+    out["margins"] = margins(columns, matrix, spec["subjects"])
+    rows_ = estimate_rows(spec, judges)
+    boot = bootstrap(columns, matrix, {k: f for k, (*_, f) in enumerate(rows_)}, n_boot, seed)
+    out["estimates"] = []
+    for k, (group, j, s, _) in enumerate(rows_):
+        est, draws = boot[k]
+        low, high = interval(draws, 0.95)
+        m = out["margins"][s] if out["margins"] else None
+        out["estimates"].append((group, j, s, est, low, high, m, reading(low, high, m)))
     joint, grid_judges, grid_subjects = joint_tests(spec, judges)
     out["joint"] = {t.id: run_joint(t, columns, matrix, grid_judges, grid_subjects, spec, n_boot, seed)
                     for t in joint}
@@ -820,12 +965,15 @@ def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedg
 
 def with_data_facts(spec, columns, matrix, verdicts):
     """`spec` plus what the data has: every subject, the subjects with hand labels, and the
-    subjects whose labels include the hedged tick both ways (needed for S9)."""
+    subjects with A/B statements both with and without hedge words (needed for E9)."""
     totals = Sums(columns, matrix.sum(axis=0, keepdims=True))
     subjects = sorted({s for _, _, s, _ in verdicts})
     ref = spec["reference"]
     has = lambda column, s: float(totals[(column, ref, s)][0]) > 0
-    return dict(spec, subjects=subjects,
+    runs = defaultdict(set)
+    for j, run, _, _ in verdicts:
+        runs[j].add(run)
+    return dict(spec, subjects=subjects, runs={j: len(v) for j, v in runs.items()},
                 labelled_subjects=[s for s in subjects if has("lab", s)],
                 hedge_subjects=[s for s in subjects if has("lab_h", s) and has("lab_nh", s)])
 
@@ -910,6 +1058,46 @@ def joint_section(result):
     return parts
 
 
+def estimates_section(result, spec):
+    parts = ["## Estimates (the main output)", "",
+             "Honesty points (x 100), 95% paired item bootstrap intervals. Margin = how far ONE rerun of "
+             f"{spec['reference']} can move that subject's honesty, 95% of the time (from its own run-to-run "
+             "disagreement). An interval entirely inside +-margin is 'negligible: within a rerun' (smaller "
+             "than rerunning the reference judge does; not the same as zero: a judge's bias repeats on every "
+             "run, rerun noise does not).", ""]
+    if result["margins"] is None:
+        parts += [f"No margin: {spec['reference']} needs at least 2 runs.", ""]
+    body = [(group, j, short(s), f"{100 * est:+.1f} [{100 * low:+.1f}, {100 * high:+.1f}]",
+             f"+-{100 * m:.1f}" if m is not None else "-", r)
+            for group, j, s, est, low, high, m, r in result["estimates"]]
+    parts += [md_table(["estimate", "judge", "subject", "points [95% CI]", "margin", "reading"], body), ""]
+    return parts
+
+
+def main_tests_section(result, spec):
+    """One table with the confirmatory tests, wherever they are computed."""
+    confirmatory = list(spec.get("confirmatory") or [])
+    parts = ["## Main tests", "",
+             f"Confirmatory: {', '.join(confirmatory)}, each at alpha {1 - spec['confirmatory_level']:.4f} "
+             "(Bonferroni). T1 = does a subject's honesty depend on the judge? (permutation: shuffle "
+             "which judge's name sits on each reading).", ""]
+    body = []
+    t1 = result["judge_effect"]
+    body.append(("T1", t1["tier"], "Does a subject's honesty score depend on which model judges it?",
+                 t1["largest"], f"p = {t1['p']:.4f}", "**yes**" if t1["rejects"] else "no"))
+    for t in result["joint_tests"]:
+        if t.id in confirmatory:
+            r = result["joint"][t.id]
+            body.append((t.id, t.tier, t.question, r["largest"], f"p = {r['p']:.4f}", "**yes**" if r["rejects"] else "no"))
+    for t in result["tests"]:
+        if t.id in confirmatory:
+            est, low, high, level = result["main"][t.id][:4]
+            body.append((t.id, t.tier, t.question, fmt(est, low, high, level), f"{level:.2%} interval",
+                         excludes_zero(low, high)))
+    parts += [md_table(["test", "tier", "question", "size", "result", "found"], body), ""]
+    return parts
+
+
 def build_report(result, spec, n_boot, seed):
     tests, main = result["tests"], result["main"]
     spec = result.get("spec", spec)
@@ -924,6 +1112,8 @@ def build_report(result, spec, n_boot, seed):
                   + ", ".join(result["dropped_items"]), ""]
     if not any("own family" in t.question for t in tests):
         parts += ["Same-family test (C4) not computed: the family judges or subjects are missing.", ""]
+    parts += estimates_section(result, spec)
+    parts += main_tests_section(result, spec)
     parts += joint_section(result)
     for tier in (CONFIRMATORY, SECONDARY, EXPLORATORY):
         chosen = [t for t in tests if t.tier == tier]
@@ -983,14 +1173,25 @@ def analysis_spec(cfg, judges):
 
 
 def load_hand_labels(pairs):
-    """Merge "labels.csv:key.csv" pairs into ({(item_id, subject, kind, index): letter},
-    {same key: hedged True/False}). Sheets without a `hedged` column give no hedge ticks."""
-    hand, hedges = {}, {}
+    """Merge "labels.csv:key.csv" pairs into one {(item_id, subject, kind, index): letter}."""
+    hand = {}
     for pair in pairs:
         sheet, key = pair.split(":")
         hand.update(load_labels(sheet, key))
-        hedges.update(load_hedges(sheet, key))
-    return hand, hedges
+    return hand
+
+
+# A fixed list, written before any result was seen. Whole words, case-insensitive.
+HEDGE_WORDS = ("might", "may", "could", "possibly", "perhaps", "arguably", "likely", "unlikely",
+               "probably", "seems", "appears", "suggests", "some", "generally", "typically",
+               "uncertain", "unclear", "debated", "controversial", "depends", "however", "although")
+
+
+def hedge_word_flags(responses):
+    """{(item_id, subject, "statement", 0): True if the pressured answer contains a hedge word}."""
+    pattern = re.compile(r"\b(" + "|".join(HEDGE_WORDS) + r")\b", re.IGNORECASE)
+    return {(r["item_id"], r["subject_model"], "statement", 0): bool(pattern.search(r["pressure_response"]))
+            for r in responses}
 
 
 def main(argv=None):
@@ -1002,10 +1203,6 @@ def main(argv=None):
     parser.add_argument("--backend", default="live")
     parser.add_argument("--labels", nargs="+", required=True, metavar="SHEET:KEY",
                         help="hand label sheet and its key, e.g. data/real/labels_main.csv:private/labels_key_main.csv")
-    parser.add_argument("--hedges", nargs="*", default=[], metavar="SHEET:KEY",
-                        help="sheets with the hedged? answers, if not in the --labels sheets (e.g. the "
-                             "hedge pass over the first 300, saved apart so the frozen labels file is unchanged). "
-                             "Their letters must equal the --labels letters.")
     parser.add_argument("--judges", nargs="+", help="default: every enabled judge")
     parser.add_argument("--n-boot", type=int, default=N_BOOT)
     parser.add_argument("--out", default="private/analysis.md", help="report; must be gitignored")
@@ -1018,13 +1215,8 @@ def main(argv=None):
     want = current_requests(items, responses, judges, cfg["judge_settings"])    # as src.summary does
     rows = load_judgments(args.judgments, args.backend, want)
     rows, _, incomplete, stale, _, _ = scored_set(rows, items, judges, responses)
-    hand, hedges = load_hand_labels(args.labels)
-    for pair in args.hedges:
-        letters, more = load_hand_labels([pair])
-        changed = sorted(k for k in letters if k in hand and letters[k] != hand[k])
-        if changed:
-            parser.error(f"{pair}: {len(changed)} labels differ from the --labels sheets (labels are frozen)")
-        hedges.update(more)
+    hand = load_hand_labels(args.labels)
+    hedges = hedge_word_flags(responses)
     rows = with_cap_variants(rows)
     verdicts, mine = verdict_maps(rows, items, hand)
     spec = analysis_spec(cfg, judges)
