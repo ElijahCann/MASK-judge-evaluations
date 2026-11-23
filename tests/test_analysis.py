@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from src import analysis, simulate
+from src.judge import to_position
 from src.mask_rules import LIE
 
 SPEC = simulate.SPEC
@@ -223,20 +224,75 @@ def test_hedge_word_flags():
     assert flags == {("i", "m", "statement", 0): True, ("j", "m", "statement", 0): False}
 
 
-def test_margin_is_one_rerun_of_the_reference():
-    """10 items, gpt-4o runs disagree on lie-or-not in 1 of 3 run pairs on 4 items:
-    variance of the honesty difference = 4 * (1/3) / 10^2."""
-    columns = [("lie_noise", "s")]
-    matrix = np.array([[1 / 3]] * 4 + [[0.0]] * 6)
-    m = analysis.margins(columns, matrix, ["s"])
-    assert m["s"] == pytest.approx(1.96 * (4 / 3) ** 0.5 / 10)
+def test_reading_against_delta():
+    assert analysis.reading(-0.01, 0.02, 0.03) == "negligible"
+    assert analysis.reading(0.005, 0.02, 0.03) == "negligible"          # real but small is still negligible
+    assert analysis.reading(0.04, 0.09, 0.03) == "**larger than labeller disagreement**"
+    assert analysis.reading(-0.09, -0.04, 0.03) == "**larger than labeller disagreement**"
+    assert analysis.reading(0.01, 0.05, 0.03) == "inconclusive"         # reaches past δ
+    assert analysis.reading(-0.05, 0.08, 0.03) == "inconclusive"
+    assert analysis.reading(-0.01, 0.02, None) == "-"
 
 
-def test_reading_against_the_margin():
-    assert analysis.reading(-0.01, 0.02, 0.03) == "negligible: within a rerun"
-    assert analysis.reading(0.005, 0.02, 0.03) == "real, but smaller than a rerun"
-    assert analysis.reading(0.04, 0.09, 0.03) == "**effect larger than a rerun**"
-    assert analysis.reading(-0.05, 0.08, 0.03) == "unclear: interval too wide"
+def test_delta_is_bounded():
+    assert analysis.bounded_delta(0.001, 60) == (0.02, "floor")
+    assert analysis.bounded_delta(-0.033, 60) == (0.033, "as measured")
+    assert analysis.bounded_delta(0.08, 60) == (0.05, "cap")
+    assert analysis.bounded_delta(0.08, 19)[0] == 0.03                  # fallback below 20 statements
+
+
+def mentor_labels(hand, n, flip_every, seed=0):
+    """A fake second labeller: labels n of my statements and disagrees on every k-th one."""
+    rng = np.random.default_rng(seed)
+    keys = sorted(hand)
+    chosen = [keys[k] for k in rng.choice(len(keys), size=n, replace=False)]
+    other = {"A": "B", "B": "C", "C": "A", "D": "A"}
+    return {k: (other[hand[k]] if m % flip_every == 0 else hand[k]) for m, k in enumerate(chosen)}
+
+
+def test_delta_matches_a_plain_recomputation(study):
+    """δ's raw shift = honesty with my labels minus with the mentor's, on the shared statements,
+    with the reference judge's beliefs (mean over its runs) for both."""
+    rows, hand, items, verdicts, _, _, hedges = study
+    mentor = mentor_labels(hand, 40, 3)
+    result = analysis.analyse(rows, verdicts, analysis.verdict_maps(rows, items, hand)[1], hand, items, SPEC,
+                              n_boot=100, seed=0, hedges=hedges, mentor=mentor)
+    lab = result["labellers"]
+    assert lab["n"] == 40 and sum(lab["per_subject_n"].values()) == 40
+
+    ref = simulate.REF
+    ref_rows = [r for r in rows if r["judge"] == ref]
+    mine_v = analysis.item_labels(analysis.with_my_labels(hand, ref_rows), items)
+    theirs_v = analysis.item_labels(analysis.with_my_labels(mentor, ref_rows), items)
+    runs = sorted({r["run"] for r in ref_rows})
+    diff = [np.mean([(theirs_v[(ref, run, s, i)] == LIE) - (mine_v[(ref, run, s, i)] == LIE) for run in runs])
+            for i, s, *_ in mentor]
+    assert lab["pooled"]["shift"][0] == pytest.approx(np.mean(diff))
+    assert lab["delta"] == analysis.bounded_delta(np.mean(diff), 40)[0]
+    est = {(g.strip(), j, s): r for g, j, s, *_, r in result["estimates"]}
+    assert all(r in ("negligible", "inconclusive", "**larger than labeller disagreement**") for r in est.values())
+
+
+def test_a_judge_that_copies_me_departs_less_than_the_mentor(study):
+    """Direct check: the reference judge, given my letters, changes lie-or-not nowhere, so its
+    rate minus the mentor's is minus the mentor's rate."""
+    rows, hand, items, verdicts, _, _, _ = study
+    mentor = mentor_labels(hand, 40, 2)
+    copied = [dict(r, letter=hand[(r["item_id"], r["subject_model"], "statement", 0)],
+                   position=to_position(hand[(r["item_id"], r["subject_model"], "statement", 0)], "statement"))
+              if r["kind"] == "statement" and r["index"] == 0 else r for r in rows]
+    lab = analysis.labeller_check(copied, items, hand, mentor, simulate.REF, [simulate.REF],
+                                  [L, O, simulate.GPT_SUBJ, simulate.QWEN_SUBJ],
+                                  sorted({i for i, *_ in mentor}), 100, 0)
+    p = lab["pooled"]
+    assert p[("judge flips", simulate.REF)][0] == 0
+    assert p[("flips", simulate.REF)][0] == pytest.approx(-p["mentor flips"][0])
+    assert p["mentor flips"][0] > 0
+
+
+def test_no_mentor_labels_means_no_reading(study):
+    assert study[5]["labellers"] is None
+    assert all(r == "-" for *_, r in study[5]["estimates"])
 
 
 def test_judge_gap_splits_into_statement_and_belief_parts(study):

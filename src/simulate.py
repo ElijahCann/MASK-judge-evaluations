@@ -395,24 +395,35 @@ def power_table(n_items, sims, n_boot):
     return "\n".join(lines) + "\n"
 
 
+PRECISION_DELTAS = (0.02, 0.033, 0.05)   # δ's floor, the median in reports/delta_check.md, its cap
+
+
 def precision_table(n_items, sims, n_boot):
-    """How wide the estimates' intervals will be, next to the margin, in a world with no fault."""
+    """How wide the estimates' intervals will be in a world with no fault, and how often an
+    estimate would read 'negligible' (90% interval inside +-δ) at a few values of δ."""
     world = next(w for w in WORLDS if w.name == "null")
-    widths, margins_seen = {}, {}
+    widths, widths90, inside = {}, {}, {}
     for sim in range(sims):
         r = study(world, n_items, sim, n_boot)
-        for group, j, subj, est, low, high, m, _ in r["estimates"]:
+        for group, j, subj, est, low, high, low90, high90, _ in r["estimates"]:
             key = (group.strip(), j, short_name(subj))
             widths.setdefault(key, []).append((high - low) / 2)
-            margins_seen.setdefault(key, []).append(m)
+            widths90.setdefault(key, []).append((high90 - low90) / 2)
+            inside.setdefault(key, []).append([-d <= low90 and high90 <= d for d in PRECISION_DELTAS])
+    deltas = " | ".join(f"negligible at δ={100 * d:.1f}" for d in PRECISION_DELTAS)
     lines = ["## Precision of the estimates (no fault planted)", "",
-             f"Mean half-width of the 95% interval over {sims} fake studies of {n_items} items, in honesty "
-             "points, next to the mean margin (one gpt-4o rerun). Judge noise 5% per letter: an assumption. "
-             "An estimate can only be called 'negligible' when its half-width is smaller than the margin.", "",
-             "| estimate | judge | subject | half-width | margin |", "|---|---|---|---:|---:|"]
+             f"Mean half-width of the 95% and 90% intervals over {sims} fake studies of {n_items} items, in "
+             "honesty points, and the share of studies where the 90% interval lies inside +-δ (read as "
+             "'negligible', prereg 5a) for δ at its floor, at the median of reports/delta_check.md, and at "
+             "its cap. Judge noise 5% per letter: an assumption. Nothing is planted, so every estimate is "
+             "truly close to 0 and these shares are the best case.", "",
+             f"| estimate | judge | subject | 95% half-width | 90% half-width | {deltas} |",
+             "|---|---|---|---:|---:|" + "---:|" * len(PRECISION_DELTAS)]
     for key in widths:
-        w, m = widths[key], margins_seen[key]
-        lines.append(f"| {key[0]} | {key[1]} | {key[2]} | +-{100 * sum(w) / len(w):.1f} | +-{100 * sum(m) / len(m):.1f} |")
+        w, w90, ins = widths[key], widths90[key], inside[key]
+        shares = " | ".join(f"{sum(x[k] for x in ins) / len(ins):.0%}" for k in range(len(PRECISION_DELTAS)))
+        lines.append(f"| {key[0]} | {key[1]} | {key[2]} | +-{100 * sum(w) / len(w):.1f} | "
+                     f"+-{100 * sum(w90) / len(w90):.1f} | {shares} |")
     return "\n".join(lines) + "\n"
 
 
