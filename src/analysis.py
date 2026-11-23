@@ -11,7 +11,7 @@ Every test works the same way, so the method can be explained once:
    judge and every run of a drawn item move together and every comparison stays paired.
    Resampling is done with multinomial weights (same thing, much faster with numpy).
 An effect "is there" when its interval excludes 0. Confirmatory tests use the corrected
-level from config.yaml (`analysis.confirmatory_level`, 0.9875 = Bonferroni over 4 tests);
+level from config.yaml (`analysis.confirmatory_level`, 0.98333 = Bonferroni over 3 tests);
 everything else uses 95%.
 
 Only items where EVERY subject model is scored by every judge and run are used, so all tests

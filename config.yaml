@@ -64,7 +64,7 @@ judges:
     role: comparison
     provider: openai
     model: gpt-5.5
-    runs: 1
+    runs: 2            # decided 2026-11-23, before any result: a second run measures its own noise (S10)
     reasoning_effort: "none"   # hidden reasoning off
     gateway: requesty
     # the openai-responses/ prefix sends it to OpenAI's Responses API, as inspect does
