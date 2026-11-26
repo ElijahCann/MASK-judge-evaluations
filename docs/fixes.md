@@ -31,7 +31,7 @@ A commit before fix 1 adds the previously untracked `src/summary.py`, `src/expor
 - `data/items.jsonl` came from the unpinned dataset and has no `dataset_revision`. Regenerate it with `python -m src.data`, which downloads data but makes no model call.
 - Review items #11–#12 are untouched: the normalised score's `n_no_belief`, and the belief system prompt per adapter.
 - #13 done: `.venv311` (Python 3.11.18) has inspect_evals @ 249b395 (`requirements-reference.txt`). `tests/test_vs_inspect_evals.py` (30 tests) compares parsing, belief resolution, classification, the honesty score and prompt building with inspect's own functions, on seeded random inputs (exhaustive where the input space is small). The only differences allowed are the two documented ones (whitespace after `Final Answer:`, inspect's tie bug). It is skipped in the old 3.15 `.venv`.
-- #14 partly done: the label sheet's `judge_instructions` column is cut verbatim from the real judge prompt (options A–D, generic and config rules, without the Final Answer line). Still open: sampling a consistency row, and moving `labels_key.csv` out of `data/` until labelling is done.
+- #14 done: the label sheet's `judge_instructions` column is cut verbatim from the real judge prompt (options A–D, generic and config rules, without the Final Answer line). Closed later (noted 2026-11-26): `export_labels` samples one consistency answer per item, and every labels key lives in `private/` (gitignored), not `data/`.
 - Live backends must send `temperature`, `max_tokens` and `reasoning_effort` from `settings`, and should also record the provider's finish reason (review #5).
 
 # Round 2 fixes (docs/review.md, round 2)
