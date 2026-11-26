@@ -44,8 +44,8 @@ advantage from thinking more than the others; and Qwen runs with a 2000-token ca
   the smoke test will probably be cut down to the 5-item pilot.)
 - **Week 4:** every judged statement has a hand label (150 per subject), and all judge runs
   are complete. Output: table of each judge's error and score change, next to GPT-4o noise.
-- **Week 5:** analysis and write-up, looking at why judges disagree. Same-family extension?
-  Other extensions?
+- **Week 5:** analysis and write-up. Same-family extension? Other extensions? Why judges
+  disagree is left as an open question (decided 2026-11-26).
 
 ## Analysis
 
