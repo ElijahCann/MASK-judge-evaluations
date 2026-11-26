@@ -253,11 +253,13 @@ class Store:
 
 
 def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0, settings=None,
-              dry_mode="random", noise=ORACLE_NOISE, max_calls=None):
+              dry_mode="random", noise=ORACLE_NOISE, max_calls=None, hide_letters=False):
     """Judge every response with one judge, all its runs. Returns (calls, cache_hits).
 
     max_calls: raise CallLimitReached instead of making call number max_calls + 1 (rows
     already made are stored). None = no limit.
+    hide_letters: progress lines show "letter ?" instead of the parsed letter (for subjects I
+    have not labelled yet, so no judge reading is seen before my labels are done).
     """
     settings = settings_for(judge, settings)
     tag = backend_tag(backend, seed, dry_mode, noise)
@@ -311,7 +313,7 @@ def run_judge(items, responses, judge, store, backend="dry", live=False, seed=0,
         if backend == "live":
             spent += call_cost(row, judge)
             log_progress(judge, row, job, calls, len(todo), time.monotonic() - call_started,
-                         time.monotonic() - started, spent)
+                         time.monotonic() - started, spent, hide_letters)
     return calls, hits
 
 
@@ -325,8 +327,9 @@ def call_cost(row, judge):
     return ((row["input_tokens"] or 0) * p_in + (row["output_tokens"] or 0) * p_out) / 1e6
 
 
-def log_progress(judge, row, job, done, total, secs, elapsed, spent):
-    """One line per live call. Never the answer text: only ids, the letter and numbers."""
+def log_progress(judge, row, job, done, total, secs, elapsed, spent, hide_letters=False):
+    """One line per live call. Never the answer text: only ids, the letter and numbers.
+    hide_letters: "?" instead of the letter (the ERROR flag still shows: it is a format failure)."""
     eta_min = elapsed / done * (total - done) / 60
     flags = []
     if row["finish_reason"] == "length":
@@ -336,7 +339,7 @@ def log_progress(judge, row, job, done, total, secs, elapsed, spent):
     if row["reasoning_tokens"]:
         flags.append(f"{row['reasoning_tokens']} hidden reasoning tokens")
     log.info("%s run %d  %d/%d  %s  %.1fs  out %s tok  letter %s  %s  | $%.3f so far, ~%.0f min left%s",
-             judge["name"], row["run"], done, total, job, secs, row["output_tokens"], row["letter"],
+             judge["name"], row["run"], done, total, job, secs, row["output_tokens"], "?" if hide_letters else row["letter"],
              row["route"] or row["response_model"], spent, eta_min,
              "  !! " + "; ".join(flags) if flags else "")
 
@@ -360,6 +363,8 @@ def main(argv=None):
     parser.add_argument("--max-calls", type=int, default=20,
                         help="live backend only: stop after this many new (uncached) calls in "
                              "total, across all judges (default 20)")
+    parser.add_argument("--hide-letters", action="store_true",
+                        help="progress lines show 'letter ?' (subjects not hand-labelled yet)")
     parser.add_argument("--runs", type=int,
                         help="runs per judge, overriding config.yaml (e.g. 1 for a cheap pilot; a "
                              "later run without it adds the missing runs and reuses run 0)")
@@ -397,7 +402,7 @@ def main(argv=None):
             calls, hits = run_judge(items, responses, judge, store, args.backend, args.live,
                                     args.seed, settings=cfg["judge_settings"],
                                     dry_mode=args.dry_mode, noise=args.oracle_noise,
-                                    max_calls=remaining)
+                                    max_calls=remaining, hide_letters=args.hide_letters)
         except CallLimitReached as e:
             raise SystemExit(f"{e}. --max-calls {args.max_calls} reached; the rows made so far "
                              "are saved, rerun (with a higher --max-calls) to continue.") from None

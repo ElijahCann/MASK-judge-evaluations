@@ -296,6 +296,16 @@ def test_live_run_logs_a_progress_line_per_call_without_answer_text(items, tmp_p
     assert "Final Answer" not in caplog.text                           # the judge's text is never shown
 
 
+
+def test_hide_letters_keeps_the_judge_reading_out_of_progress_lines(items, tmp_path, monkeypatch, caplog):
+    args, sent = live_cli(items, tmp_path, monkeypatch, "--max-calls", "2", "--hide-letters")
+    caplog.set_level("INFO")
+    with pytest.raises(SystemExit):
+        judge_main(args)
+    progress = [r.message for r in caplog.records if " 1/" in r.message or " 2/" in r.message]
+    assert len(progress) == 2 and all("letter ?" in m and "letter A" not in m for m in progress)
+    assert all(r["letter"] == "A" for r in rows(tmp_path))            # still stored, only not shown
+
 def test_failed_live_run_ends_with_a_message_not_a_traceback(items, tmp_path, monkeypatch):
     args, sent = live_cli(items, tmp_path, monkeypatch)
     monkeypatch.setattr(providers.time, "sleep", lambda s: None)
