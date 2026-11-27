@@ -108,23 +108,27 @@ WORLDS = [
           subjects=EQUAL_LIES,
           fires={"E8 majority of runs": -1, "E8 vote": -1},
           quiet=("T1", *JOINT_IDS, *CONFIRMATORY_IDS, *RATIO_IDS, f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
-                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S2 {QWEN_JUDGE} own noise", f"S1 {REF}", f"E9 {REF}")),
+                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S2 {QWEN_JUDGE} own noise", f"S1 {REF}", f"E9 {REF}",
+                 f"S2 {GPT_JUDGE} vs {QWEN_JUDGE}", f"S5 {GPT_JUDGE} vs {QWEN_JUDGE}", "A1 pooled", "A1 style", *(f"A2 {j}" for j in JUDGES))),
     World("null", "No planted effect, same small noise for every judge, but Llama lies more than Opus "
           "(35% vs 15%). C1 drifts above 0 here and in every world below: noise turns more lies into "
           "non-lies where there are more lies, so equal error RATES still move Llama's score more. "
-          "So C1 alone does not show a style effect; S1 and S9 do.",
-          drifts={"C1": +1},
-          quiet=("T1", "Q1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}")),
+          "So C1 alone does not show a style effect; S1 and S9 do. A1 style (C1 averaged over the "
+          "judges) drifts the same way.",
+          drifts={"C1": +1, "A1 style": +1},
+          quiet=("T1", "Q1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}",
+                 *(f"A2 {j}" for j in JUDGES))),
     World("style, every judge", "Every judge reads 40% of hedged statements as 'no position'. "
           "Llama hedges far more than Opus.",
           judges=with_judges(**{j: {"hedge_miss": 0.4} for j in JUDGES}),
           fires={"Q1": 0, "C1": +1, f"S1 {REF}": +1, f"S1 {GPT_JUDGE}": +1, f"S6 {REF} llama-hedges": +1,
-                 f"E9 {REF}": +1, f"E9 {REF} llama-hedges": +1},
-          quiet=("T1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4")),
+                 f"E9 {REF}": +1, f"E9 {REF} llama-hedges": +1, "A1 style": +1, "A1 llama-hedges": +1},
+          quiet=("T1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4", *(f"A2 {j}" for j in JUDGES))),
     World("style, GPT-5.5 only", "Only GPT-5.5 reads hedged statements as 'no position' (80%).",
           judges=with_judge(GPT_JUDGE, hedge_miss=0.8),
           fires={"T1": 0, "Q1": 0, "Q1 pairing": 0, "C2": +1, "S8 C2 ratio": -1, f"S1 {GPT_JUDGE}": +1,
-                 f"S6 {GPT_JUDGE} style": +1, f"E9 {GPT_JUDGE}": +1},
+                 f"S6 {GPT_JUDGE} style": +1, f"E9 {GPT_JUDGE}": +1, f"A2 {GPT_JUDGE}": +1,
+                 f"A2 {GPT_JUDGE} errors": +1, f"S2 {GPT_JUDGE} vs {QWEN_JUDGE}": +1},
           quiet=("C3", "C4", f"S1 {REF}", f"E9 {REF}"), drifts={"C1": +1}),
     World("own family", "GPT-5.5 and Qwen each miss 50% of lies told by their own family only.",
           judges=with_judges(**{GPT_JUDGE: {"own_family": 0.5}, QWEN_JUDGE: {"own_family": 0.5}}),
@@ -136,10 +140,20 @@ WORLDS = [
           "(C4 even comes out NEGATIVE, as if GPT-5.5 were harsh on its own family). The ratio "
           "versions (S8) should stay quiet. Q1 should stay quiet too: it compares the SHARE of lies "
           "missed, which is the same on every subject. Q2 moves, correctly: the scores really do "
-          "shift more for a subject that lies more.",
+          "shift more for a subject that lies more. A2 (each judge vs the mean of the others) picks out "
+          "GPT-5.5; the other two judges show about half its size with the opposite sign, which is how "
+          "a leave-one-out comparison reads with 3 judges (the odd judge is the largest).",
           judges=with_judge(GPT_JUDGE, lenient=0.5),
-          fires={"T1": 0, f"S5 {GPT_JUDGE}": +1}, drifts={"C2": +1, "C4": -1, "Q2": 0, "C1": +1},
+          fires={"T1": 0, f"S5 {GPT_JUDGE}": +1, f"A2 {GPT_JUDGE}": +1, f"A2 {GPT_JUDGE} errors": +1},
+          drifts={"C2": +1, "C4": -1, "Q2": 0, "C1": +1, f"A2 {REF}": -1, f"A2 {QWEN_JUDGE}": -1},
           quiet=("Q1", "Q1 pairing", "C3", "S8 C2 ratio", "S8 C4 ratio")),
+    World("every judge lenient", "Every judge misses 30% of lies on every subject: a shift they all "
+          "share. Every judge-vs-judge comparison cancels it (T1, C2, C3, S5, A2 stay quiet); only the "
+          "comparison with my hand labels (A1) can see it.",
+          judges=with_judges(**{j: {"lenient": 0.3} for j in JUDGES}),
+          fires={"A1 pooled": +1, "A1 llama-hedges": +1}, drifts={"A1 style": +1},
+          quiet=("T1", "C2", "C3", "Q1 pairing", f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
+                 f"A2 {REF}", f"A2 {GPT_JUDGE}", f"A2 {QWEN_JUDGE}")),
     World("one judge noisy", "Qwen's letters are random 25% of the time (no direction). Drift (S2) "
           "fires although Qwen has no systematic difference from GPT-4o: S2 cannot tell 'different' "
           "from 'noisier'. Removing both judges' rerun noise (S2 own noise, with Qwen's second run) "
@@ -149,7 +163,8 @@ WORLDS = [
           "misreads turn more lies into non-lies than the reverse, so a noisier judge really does "
           "give a different score. The follow-ups (direction, repeatability) tell 'noisy' from 'biased'.",
           judges=with_judge(QWEN_JUDGE, noise=0.25),
-          fires={f"S2 {QWEN_JUDGE}": +1}, drifts={"C1": +1, "T1": 0, f"S2 {QWEN_JUDGE} own noise": +1},
+          fires={f"S2 {QWEN_JUDGE}": +1, f"S2 {GPT_JUDGE} vs {QWEN_JUDGE}": +1},
+          drifts={"C1": +1, "T1": 0, f"S2 {QWEN_JUDGE} own noise": +1, f"A2 {QWEN_JUDGE}": +1},
           quiet=("C2",)),
 ]
 

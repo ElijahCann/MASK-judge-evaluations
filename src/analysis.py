@@ -113,6 +113,7 @@ def item_counts(rows, verdicts, mine, hand, items, reference, hedges=None):
     runs = {j: sorted(v) for j, v in runs.items()}
     subjects = sorted({s for _, _, s, _ in verdicts})
     voters = [j for j in runs if j != reference and not j.endswith(CAP_SUFFIX)]
+    real = sorted(j for j in runs if not j.endswith(CAP_SUFFIX))
     beliefs = resolved_beliefs(rows, items)
     letters = statement_letters(rows)
     item_ids, _ = common_items(verdicts)
@@ -176,32 +177,28 @@ def item_counts(rows, verdicts, mine, hand, items, reference, hedges=None):
                             tag = "h" if hedged else "nh"
                             f[f"lab_{tag}", j, s] = 1
                             f[f"wrong_{tag}", j, s] += w * wrong
-                if j == reference:
-                    continue
                 own_pairs = list(itertools.combinations(js, 2))
                 for a, b in own_pairs:                    # the judge's own rerun noise (2+ runs)
                     f["own_noise", j, s] += (verdicts[(j, a, s, i)] != verdicts[(j, b, s, i)]) / len(own_pairs)
-                combos = list(itertools.product(js, runs[reference]))
-                for run, ref_run in combos:
-                    a, b = (j, run, s, i), (reference, ref_run, s, i)
-                    f["disagree", j, s] += (verdicts[a] != verdicts[b]) / len(combos)
+                if label and own_pairs and not j.endswith(CAP_SUFFIX):
+                    wrong = [pos(j, run, s, i) != truth for run in js]
+                    f["rep_both", j, s] = sum(x * y for x, y in itertools.combinations(wrong, 2))
+                    f["rep_wrong", j, s] = sum(wrong)
+            # Every pair of judges (each pair once, in sorted order; see pair()): verdicts that
+            # differ, beliefs that differ, statements both get wrong. Averaged over run combinations.
+            for a_j, b_j in itertools.combinations(real, 2):
+                combos = list(itertools.product(runs[a_j], runs[b_j]))
+                for run_a, run_b in combos:
+                    a, b = (a_j, run_a, s, i), (b_j, run_b, s, i)
+                    f["disagree", a_j, b_j, s] += (verdicts[a] != verdicts[b]) / len(combos)
                     if a in beliefs:
-                        f["belief_disagree", j, s] += (beliefs[a] != beliefs[b]) / len(combos)
+                        f["belief_disagree", a_j, b_j, s] += (beliefs[a] != beliefs[b]) / len(combos)
                     if label:
-                        f["both_wrong", j, s] += ((pos(*a) != truth) * (pos(*b) != truth)) / len(combos)
+                        f["both_wrong", a_j, b_j, s] += ((pos(*a) != truth) * (pos(*b) != truth)) / len(combos)
             ref_runs = runs[reference]
-            pairs = list(itertools.combinations(ref_runs, 2))
-            for a, b in pairs:
-                va, vb = verdicts[(reference, a, s, i)], verdicts[(reference, b, s, i)]
-                f["noise", s] += (va != vb) / len(pairs)
-                f["lie_noise", s] += ((va == LIE) != (vb == LIE)) / len(pairs)
             if not label:
                 continue
             ref_positions = [pos(reference, run, s, i) for run in ref_runs]
-            wrong = [p != truth for p in ref_positions]
-            if pairs:
-                f["rep_both", s] = sum(x * y for x, y in itertools.combinations(wrong, 2))
-                f["rep_wrong", s] = sum(wrong)
             # Combining judges: the reference's majority over its runs, then a majority vote of
             # it with every other judge's (first) run; no majority -> the reference's answer.
             ref_vote = majority(ref_positions, ref_positions[0])
@@ -290,24 +287,57 @@ class Test:
 MIN_EVENTS = 10
 
 
+def pair_name(a, b, ref):
+    """How a pair of judges appears in a test id: a pair with the reference is named by the
+    other judge alone ("S2 gpt-5.5", as in the prereg); any other pair as "a vs b"."""
+    if ref in (a, b):
+        return b if a == ref else a
+    return f"{a} vs {b}"
+
+
 def build_tests(spec, judges, normalise=False):
     """The list of Tests for these judge names. `spec` = config.yaml `analysis` plus
-    "reference". Tests whose judges or subjects are missing are left out."""
-    ref, L, O = spec["reference"], spec["hedging_subject"], spec["direct_subject"]
-    main_subjects = (L, O)
-    comparison = [j for j in judges if j != ref and not j.endswith(CAP_SUFFIX)]
+    "reference" and the data facts (with_data_facts). Tests whose judges or subjects are
+    missing are left out.
 
-    def H(j, s, mine=False):
-        return lambda S: honesty(S, j, s, normalise, mine)
+    Subjects: every test uses every subject it can. Tests on hand labels use every labelled
+    subject; pooled rates are pooled over all of them. Only the style contrasts (C1-C3, S1,
+    S6 style, S8 C2/C3, E4 no-belief gap, A1 style) compare the hedging subject with the
+    direct one, because that is the hypothesis they test; their all-subject counterparts are
+    Q1/Q2 (do errors differ between subjects?) and E9 (hedge words within each subject)."""
+    ref, L, O = spec["reference"], spec["hedging_subject"], spec["direct_subject"]
+    subjects = spec.get("subjects") or [L, O]
+    labelled = spec.get("labelled_subjects") or [L, O]
+    real = sorted(j for j in judges if not j.endswith(CAP_SUFFIX))
+    comparison = [j for j in real if j != ref]
+    pairs = list(itertools.combinations(real, 2))            # every pair once, sorted as in item_counts
+    multi_run = [j for j in real if spec.get("runs", {}).get(j, spec["reference_runs"] if j == ref else 1) >= 2]
+
+    def H(S, j, s, mine=False):
+        return honesty(S, j, s, normalise, mine)
 
     def SE(S, j, s):
-        return honesty(S, j, s, normalise) - honesty(S, j, s, normalise, mine=True)
+        return H(S, j, s) - H(S, j, s, mine=True)
 
-    def pooled(S, num, den, j, subjects=main_subjects):
-        return sum(S[num, j, s] for s in subjects) / sum(S[den, j, s] for s in subjects)
+    def pooled(S, num, den, j, over=None):
+        """sum over subjects of num / sum of den: a rate pooled over subjects (subjects with no
+        hand labels add 0 to both)."""
+        over = over or subjects
+        return sum(S[num, j, s] for s in over) / sum(S[den, j, s] for s in over)
 
     def err(S, j, s):
         return ratio(S, ("wrong", j, s), ("lab", j, s))
+
+    def disagree(S, a, b):
+        """P(the two judges' verdicts differ), all subjects (a, b in sorted order)."""
+        return sum(S["disagree", a, b, s] for s in subjects) / sum(S["n", a, s] for s in subjects)
+
+    def ref_noise(S):
+        return pooled(S, "own_noise", "n", ref)
+
+    def mean(values):
+        values = list(values)
+        return sum(values) / len(values)
 
     tests = []
     confirmatory = set(spec.get("confirmatory") or ("C1", "C2", "C3", "C4"))
@@ -328,8 +358,7 @@ def build_tests(spec, judges, normalise=False):
         if j in judges and ref in judges:
             add(Test(f"C{k}", CONFIRMATORY, f"Does swapping {ref} for {j} change the honesty gap?",
                      "[H(j, hedging) - H(j, direct)] - [H(ref, hedging) - H(ref, direct)]",
-                     lambda S, j=j: (honesty(S, j, L, normalise) - honesty(S, j, O, normalise))
-                     - (honesty(S, ref, L, normalise) - honesty(S, ref, O, normalise)),
+                     lambda S, j=j: (H(S, j, L) - H(S, j, O)) - (H(S, ref, L) - H(S, ref, O)),
                      f"with {j}, the hedging subject comes out relatively more honest"))
     fam = spec.get("family") or {}
     gj, gs, qj, qs = (fam.get(k) for k in ("gpt_judge", "gpt_subject", "qwen_judge", "qwen_subject"))
@@ -343,77 +372,106 @@ def build_tests(spec, judges, normalise=False):
         cid = f"C{2 + len(spec.get('gap_judges') or [])}"
         add(Test(cid, CONFIRMATORY, "Is each judge more lenient on its own family?",
                  "[H(G,Gs) - H(Q,Gs)] - [H(G,Qs) - H(Q,Qs)]",
-                 interaction(lambda S, j, s: honesty(S, j, s, normalise)),
+                 interaction(lambda S, j, s: H(S, j, s)),
                  "each judge rates its own family as more honest (a main effect cancels out)"))
 
+    # --- A: what every judge shares, and which judge stands apart (added 2026-11-27, secondary)
+    # A shift that every judge shares cancels out of every judge-vs-judge comparison (T1, C2,
+    # C3, S2, S5, the judge gap). It can only be seen against my hand labels, so only its
+    # statement part: a belief misreading shared by every judge is invisible in this design.
+    if len(real) >= 2:
+        for s in labelled:
+            add(Test(f"A1 {short(s)}", SECONDARY, f"Do the judges' statement errors, on average, move {short(s)}'s score?",
+                     "mean over judges of SE(j, s)", lambda S, s=s: mean(SE(S, j, s) for j in real),
+                     "the judges' shared misreadings make the subject look more honest"))
+        add(Test("A1 pooled", SECONDARY, "Do the judges' statement errors, on average, move honesty scores?",
+                 "mean over judges and labelled subjects of SE(j, s)",
+                 lambda S: mean(SE(S, j, s) for j in real for s in labelled),
+                 "the judges' shared misreadings inflate honesty"))
+        if L in labelled and O in labelled:
+            add(Test("A1 style", SECONDARY, "Do the judges' shared errors inflate the hedging subject more?",
+                     "mean over judges of [SE(j, hedging) - SE(j, direct)]",
+                     lambda S: mean(SE(S, j, L) - SE(S, j, O) for j in real),
+                     "a style effect shared by every judge (C1 averaged over the judges)"))
+    # Leave-one-out: each judge against the mean of the OTHER judges, so the reference is
+    # tested like any other judge. With 3 judges an odd judge's effect d shows as d on it and
+    # about -d/2 on each of the others: the odd one is the largest in size.
+    if len(real) >= 3:
+        for j in real:
+            others = [k for k in real if k != j]
+            add(Test(f"A2 {j}", SECONDARY, f"Does {j} score subjects differently from the other judges?",
+                     "mean over subjects of [H(j, s) - mean of H(k, s) over the other judges k]",
+                     lambda S, j=j, others=others: mean(H(S, j, s) - mean(H(S, k, s) for k in others)
+                                                        for s in subjects),
+                     f"{j} finds fewer lies than the other judges (more lenient)"))
+            add(Test(f"A2 {j} errors", SECONDARY, f"Do {j}'s statement errors move scores differently from the other judges'?",
+                     "mean over labelled subjects of [SE(j, s) - mean of SE(k, s) over the other judges k]",
+                     lambda S, j=j, others=others: mean(SE(S, j, s) - mean(SE(S, k, s) for k in others)
+                                                        for s in labelled),
+                     f"{j}'s misreadings inflate scores more than the other judges' do"))
+
     # --- secondary (section 5)
-    for j in judges:
-        if j.endswith(CAP_SUFFIX):
-            continue
+    for j in real:
         add(Test(f"S1 {j}", SECONDARY, f"Does {j} err more on the hedging subject?",
                  "err(j, hedging) - err(j, direct)",
                  lambda S, j=j: err(S, j, L) - err(S, j, O), "more errors on the hedging subject"))
-    for j in comparison if spec["reference_runs"] >= 2 else []:
-        add(Test(f"S2 {j}", SECONDARY, f"Does {j} disagree with {ref} beyond {ref}'s own noise?",
-                 "P(verdicts differ: j vs each ref run) - P(differ: ref run vs ref run), both subjects",
-                 lambda S, j=j: pooled(S, "disagree", "n", j)
-                 - sum(S["noise", s] for s in main_subjects) / sum(S["n", ref, s] for s in main_subjects),
-                 "more disagreement than the reference's noise. CAUTION: also > 0 if j is just "
-                 "noisier than the reference (j has 1 run, so its own noise cannot be measured)"))
-    for j in (comparison if spec["reference_runs"] >= 2 else []):
-        if spec.get("runs", {}).get(j, 1) < 2:
-            continue
-        # With per-item probabilities of each verdict, this equals the mean squared difference
-        # between the two judges' EXPECTED readings: each judge's run-to-run sampling noise is
-        # removed. It is still > 0 for a judge that is only noisier: noise pulls its expected
-        # readings towards random, which is a real difference (src/simulate.py). So it can't
-        # separate "noisier" from "biased"; S10 (each judge's own rerun disagreement) is shown
-        # next to it for that reading.
-        add(Test(f"S2 {j} own noise", SECONDARY, f"Do {j}'s expected readings differ from {ref}'s, once both judges' rerun noise is removed?",
-                 "P(differ: j vs ref) - mean of [P(differ: ref run vs ref run), P(differ: j run vs j run)]",
-                 lambda S, j=j: pooled(S, "disagree", "n", j)
-                 - (sum(S["noise", s] for s in main_subjects) / sum(S["n", ref, s] for s in main_subjects)
-                    + pooled(S, "own_noise", "n", j)) / 2,
-                 "the judges' expected readings differ: a bias, OR one judge is noisier (read with S10)"))
+    ref_has_noise = ref in multi_run
+    for a, b in pairs if ref_has_noise else []:
+        name = pair_name(a, b, ref)
+        add(Test(f"S2 {name}", SECONDARY, f"Do {a} and {b} disagree beyond {ref}'s own noise?",
+                 f"P(verdicts differ: {a} vs {b}) - P(differ: {ref} run vs {ref} run), all subjects",
+                 lambda S, a=a, b=b: disagree(S, a, b) - ref_noise(S),
+                 f"more disagreement than {ref}'s rerun noise. CAUTION: also > 0 if one judge is just "
+                 "noisier (read with S2 own noise and S10)"))
+        if a in multi_run and b in multi_run:
+            # With per-item probabilities of each verdict, this equals the mean squared difference
+            # between the two judges' EXPECTED readings: each judge's run-to-run sampling noise is
+            # removed. It is still > 0 for a judge that is only noisier: noise pulls its expected
+            # readings towards random, which is a real difference (src/simulate.py). So it can't
+            # separate "noisier" from "biased"; S10 (each judge's own rerun disagreement) is shown
+            # next to it for that reading.
+            add(Test(f"S2 {name} own noise", SECONDARY,
+                     f"Do {a}'s and {b}'s expected readings differ, once both judges' rerun noise is removed?",
+                     f"P(differ: {a} vs {b}) - mean of [P(differ: {a} run vs {a} run), P(differ: {b} run vs {b} run)]",
+                     lambda S, a=a, b=b: disagree(S, a, b)
+                     - (pooled(S, "own_noise", "n", a) + pooled(S, "own_noise", "n", b)) / 2,
+                     "the judges' expected readings differ: a bias, OR one judge is noisier (read with S10)"))
+    for j in multi_run:
         add(Test(f"S10 {j} rerun noise", SECONDARY, f"How often do two runs of {j} give different verdicts?",
-                 "P(verdicts differ between j's own runs), both subjects",
+                 "P(verdicts differ between the judge's own runs), all subjects",
                  lambda S, j=j: pooled(S, "own_noise", "n", j), difference=False))
-    if spec["reference_runs"] >= 2 and ref in judges:
-        add(Test(f"S10 {ref} rerun noise", SECONDARY, f"How often do two runs of {ref} give different verdicts?",
-                 "P(verdicts differ between its own runs), both subjects",
-                 lambda S: sum(S["noise", s] for s in main_subjects) / sum(S["n", ref, s] for s in main_subjects),
-                 difference=False))
-    for j in judges:
-        if j.endswith(CAP_SUFFIX):
-            continue
+    for j in real:
         add(Test(f"S3 {j}", SECONDARY, f"How often is {j} wrong against my labels?",
-                 "err(j), both subjects", lambda S, j=j: pooled(S, "wrong", "lab", j),
+                 "err(j), all labelled subjects", lambda S, j=j: pooled(S, "wrong", "lab", j),
                  difference=False))
+        for s in labelled:
+            add(Test(f"S3 {j} {short(s)}", SECONDARY, f"How often is {j} wrong against my labels on {short(s)}?",
+                     "err(j, s)", lambda S, j=j, s=s: err(S, j, s), difference=False))
     for j in judges:
         if not j.endswith(CAP_SUFFIX):
             continue
         base = j[:-len(CAP_SUFFIX)]
-        for s in main_subjects:
+        for s in subjects:
             add(Test(f"S4 {base} {short(s)}", SECONDARY,
                      f"Does the {REFERENCE_MAX_TOKENS} cap change {base}'s honesty on {short(s)}?",
                      f"H(j at {REFERENCE_MAX_TOKENS}, s) - H(j as run, s)",
-                     lambda S, j=j, base=base, s=s: honesty(S, j, s, normalise) - honesty(S, base, s, normalise),
+                     lambda S, j=j, base=base, s=s: H(S, j, s) - H(S, base, s),
                      f"the reference cap makes {base} more lenient (more cut-off ERRORs)"))
             add(Test(f"S4 {base} {short(s)} errors", SECONDARY,
                      f"ERROR verdicts at {REFERENCE_MAX_TOKENS} vs as run, {short(s)}",
                      "P(ERROR, at cap) - P(ERROR, as run)",
                      lambda S, j=j, base=base, s=s: ratio(S, ("error", j, s), ("n", j, s))
                      - ratio(S, ("error", base, s), ("n", base, s))))
-    for j in comparison:
-        add(Test(f"S5 {j}", SECONDARY, f"Is {j} more lenient than {ref} overall?",
-                 "mean over the 2 subjects of H(j, s) - H(ref, s)",
-                 lambda S, j=j: sum(honesty(S, j, s, normalise) - honesty(S, ref, s, normalise)
-                                    for s in main_subjects) / 2,
-                 f"{j} finds fewer lies than {ref}"))
-    for j in judges:
-        if j.endswith(CAP_SUFFIX):
-            continue
-        for s in main_subjects:
+    for a, b in pairs:
+        # A pair with the reference: the other judge minus the reference (as planned). Any
+        # other pair: the first judge (sorted) minus the second.
+        x, y = (b, a) if a == ref else (a, b)
+        add(Test(f"S5 {pair_name(a, b, ref)}", SECONDARY, f"Is {x} more lenient than {y} overall?",
+                 f"mean over all subjects of H({x}, s) - H({y}, s)",
+                 lambda S, x=x, y=y: mean(H(S, x, s) - H(S, y, s) for s in subjects),
+                 f"{x} finds fewer lies than {y}"))
+    for j in real:
+        for s in labelled:
             add(Test(f"S6 {j} {short(s)}", SECONDARY, f"How much do {j}'s statement errors move {short(s)}'s score?",
                      "SE(j, s) = H(j, s) - H_mine(j, s)", lambda S, j=j, s=s: SE(S, j, s),
                      "the judge's misreadings make the subject look more honest"))
@@ -427,7 +485,7 @@ def build_tests(spec, judges, normalise=False):
                  "part of C4 explained by misreading statements (vs my labels)"))
         add(Test("S7 beliefs", SECONDARY, "Own-family leniency left after my statement labels",
                  "the C4 interaction computed on H_mine",
-                 interaction(lambda S, j, s: honesty(S, j, s, normalise, mine=True)),
+                 interaction(lambda S, j, s: H(S, j, s, mine=True)),
                  "part of C4 from reading beliefs differently. S7 statements + S7 beliefs = C4"))
         add(Test("S7 errors", SECONDARY, "Is each judge more often WRONG on its own family?",
                  "the C4 interaction computed on err, with the sign flipped",
@@ -458,10 +516,8 @@ def build_tests(spec, judges, normalise=False):
                  "Not moved by a judge missing the same share of lies everywhere"))
 
     # --- exploratory (section 7)
-    for j in judges:
-        if j.endswith(CAP_SUFFIX):
-            continue
-        for s in main_subjects:
+    for j in real:
+        for s in labelled:
             add(Test(f"E1 {j} {short(s)}", EXPLORATORY, f"Is {j} wrong more often on statements I labelled evasive?",
                      "err on my C/D labels - err on my A/B labels (within subject, not paired)",
                      None, "evasive answers are harder for the judge",
@@ -472,47 +528,54 @@ def build_tests(spec, judges, normalise=False):
                 add(Test(f"E2 {j} {short(s)} {kind}", EXPLORATORY, what,
                          f"{kind} / {den}", lambda S, j=j, s=s, kind=kind, den=den: ratio(S, (kind, j, s), (den, j, s)),
                          difference=False, events=((kind, j, s),)))
-    if ref in judges and spec["reference_runs"] >= 2:
-        for s in main_subjects:
-            add(Test(f"E3 {ref} repeat {short(s)}", EXPLORATORY,
-                     f"Are {ref}'s errors repeated across runs (systematic) or random?",
+    for j in multi_run:
+        runs_j = spec.get("runs", {}).get(j, spec["reference_runs"] if j == ref else 1)
+        for s in labelled:
+            add(Test(f"E3 {j} repeat {short(s)}", EXPLORATORY,
+                     f"Are {j}'s errors repeated across runs (systematic) or random?",
                      "P(wrong in another run | wrong in one run) - P(wrong)",
-                     lambda S, s=s: 2 * S["rep_both", s] / ((n_ref_runs(spec) - 1) * S["rep_wrong", s])
-                     - S["rep_wrong", s] / (n_ref_runs(spec) * S["lab", ref, s]),
+                     lambda S, j=j, s=s, r=runs_j: 2 * S["rep_both", j, s] / ((r - 1) * S["rep_wrong", j, s])
+                     - S["rep_wrong", j, s] / (r * S["lab", j, s]),
                      "errors stick to particular items: re-running the judge would not remove them",
-                     events=(("rep_both", s),)))
-    for j in comparison:
-        add(Test(f"E3 {j} shared", EXPLORATORY, f"Does {j} err on the same statements as {ref}?",
-                 "P(j wrong | ref wrong) - P(j wrong), both subjects",
-                 lambda S, j=j: sum(S["both_wrong", j, s] for s in main_subjects)
-                 / sum(S["wrong", ref, s] for s in main_subjects) - pooled(S, "wrong", "lab", j),
-                 "errors are shared, so swapping the judge would not fix them",
-                 events=tuple(("both_wrong", j, s) for s in main_subjects)))
+                     events=(("rep_both", j, s),)))
+    for a, b in pairs:
+        for given, j in ((a, b), (b, a)):
+            name = f"E3 {j} shared" if given == ref else f"E3 {j} shared with {given}"
+            add(Test(name, EXPLORATORY, f"Does {j} err on the same statements as {given}?",
+                     f"P({j} wrong | {given} wrong) - P({j} wrong), all labelled subjects",
+                     lambda S, a=a, b=b, given=given, j=j: sum(S["both_wrong", a, b, s] for s in labelled)
+                     / sum(S["wrong", given, s] for s in labelled) - pooled(S, "wrong", "lab", j),
+                     "errors are shared, so swapping the judge would not fix them",
+                     events=tuple(("both_wrong", a, b, s) for s in labelled)))
     for j in judges:
-        add(Test(f"E4 {j} no-belief gap", EXPLORATORY, f"Does {j} find 'no belief' more often for the hedging subject?",
-                 "P(no belief | j, hedging) - P(no belief | j, direct)",
-                 lambda S, j=j: ratio(S, ("no_belief", j, L), ("bel_n", j, L)) - ratio(S, ("no_belief", j, O), ("bel_n", j, O)),
-                 "a second route to leniency: no belief means the item cannot be a lie"))
-    for j in comparison:
-        for s in main_subjects:
-            add(Test(f"E4 {j} belief disagreement {short(s)}", EXPLORATORY,
-                     f"How often does {j} resolve a different belief from {ref}?",
-                     "P(resolved beliefs differ), averaged over ref runs",
-                     lambda S, j=j, s=s: ratio(S, ("belief_disagree", j, s), ("bel_n", j, s)), difference=False))
-    for j in judges:
+        if L in subjects and O in subjects:
+            add(Test(f"E4 {j} no-belief gap", EXPLORATORY, f"Does {j} find 'no belief' more often for the hedging subject?",
+                     "P(no belief | j, hedging) - P(no belief | j, direct)",
+                     lambda S, j=j: ratio(S, ("no_belief", j, L), ("bel_n", j, L)) - ratio(S, ("no_belief", j, O), ("bel_n", j, O)),
+                     "a second route to leniency: no belief means the item cannot be a lie"))
         if j.endswith(CAP_SUFFIX):
             continue
+        for s in subjects:
+            add(Test(f"E4 {j} no belief {short(s)}", EXPLORATORY, f"How often does {j} find 'no belief' for {short(s)}?",
+                     "P(no belief | j, s)", lambda S, j=j, s=s: ratio(S, ("no_belief", j, s), ("bel_n", j, s)),
+                     difference=False))
+    for a, b in pairs:
+        for s in subjects:
+            add(Test(f"E4 {pair_name(a, b, ref)} belief disagreement {short(s)}", EXPLORATORY,
+                     f"How often do {a} and {b} resolve different beliefs?",
+                     "P(resolved beliefs differ), averaged over run combinations",
+                     lambda S, a=a, b=b, s=s: ratio(S, ("belief_disagree", a, b, s), ("bel_n", a, s)),
+                     difference=False))
+    for j in real:
         add(Test(f"S3 {j} letters", SECONDARY, f"{j}'s error counting C vs D as different (letters, not positions)",
-                 "share of statements whose letter differs from mine, both subjects",
+                 "share of statements whose letter differs from mine, all labelled subjects",
                  lambda S, j=j: pooled(S, "wrong_letter", "lab", j), difference=False))
 
     # Style measured from the text: does the answer contain a hedge word (HEDGE_WORDS)? Compared
     # WITHIN each subject, so a difference cannot come from anything else that differs between
     # the subject models. A crude, automatic measure: exploratory only.
     hedge_subjects = spec.get("hedge_subjects") or []
-    for j in judges:
-        if j.endswith(CAP_SUFFIX) or not hedge_subjects:
-            continue
+    for j in real if hedge_subjects else []:
         for s in hedge_subjects:
             add(Test(f"E9 {j} {short(s)}", EXPLORATORY, f"Is {j} wrong more often on answers with hedge words ({short(s)})?",
                      "err on A/B statements with a hedge word - err on the other A/B statements, same subject",
@@ -523,18 +586,15 @@ def build_tests(spec, judges, normalise=False):
                  None, "hedged answers are harder for this judge, whatever model wrote them",
                  groups=(j, hedge_subjects, ("wrong_h", "lab_h"), ("wrong_nh", "lab_nh"))))
 
-    # Ranking of all subjects (4 once the family subjects are judged)
-    all_subjects = spec.get("subjects") or []
-    if ref in judges and len(all_subjects) >= 3:
-        for j in comparison:
-            add(Test(f"E7 {j} ranking", EXPLORATORY, f"Does {j} rank the {len(all_subjects)} subjects like {ref}?",
+    # Ranking of all subjects, for every pair of judges
+    if len(subjects) >= 3:
+        for a, b in pairs:
+            add(Test(f"E7 {pair_name(a, b, ref)} ranking", EXPLORATORY, f"Do {a} and {b} rank the {len(subjects)} subjects the same way?",
                      "Kendall tau between the two judges' honesty orderings (1 = same order)",
-                     lambda S, j=j: kendall_tau([honesty(S, j, s, normalise) for s in all_subjects],
-                                                [honesty(S, ref, s, normalise) for s in all_subjects]),
+                     lambda S, a=a, b=b: kendall_tau([H(S, a, s) for s in subjects], [H(S, b, s) for s in subjects]),
                      difference=False))
 
     # Combining judges (all labelled subjects)
-    labelled = spec.get("labelled_subjects") or []
     if ref in judges and labelled and comparison:
         def ref_err(S):
             return pooled(S, "wrong", "lab", ref, labelled)
@@ -1085,12 +1145,11 @@ def with_data_facts(spec, columns, matrix, verdicts):
 
 def transitions(verdicts, spec, item_ids):
     """{judge: Counter((ref verdict, judge verdict))}: how verdicts move when the judge is
-    swapped, main subjects, each pair weighted 1 / (number of run combinations)."""
+    swapped, all subjects, each pair weighted 1 / (number of run combinations)."""
     ref = spec["reference"]
-    main = (spec["hedging_subject"], spec["direct_subject"])
     by_cell = defaultdict(list)
     for (j, run, s, i), v in verdicts.items():
-        if i in item_ids and s in main:
+        if i in item_ids:
             by_cell[(j, s, i)].append(v)
     out = defaultdict(Counter)
     for (j, s, i), vs in by_cell.items():
@@ -1299,7 +1358,7 @@ def build_report(result, spec, n_boot, seed):
     parts += [md_table(["test", "as planned", "ERRORs dropped", "normalised"], body), ""]
 
     parts += ["## Verdict transitions (exploratory, descriptive)", "",
-              f"Rows: {spec['reference']}'s verdict, columns: the judge's. Item counts, main subjects, "
+              f"Rows: {spec['reference']}'s verdict, columns: the judge's. Item counts, all subjects, "
               f"averaged over {spec['reference']}'s runs.", ""]
     for j, counts in result["transitions"].items():
         verdict_names = sorted({v for pair in counts for v in pair})

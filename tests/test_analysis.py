@@ -50,9 +50,73 @@ def test_main_statistics_match_a_plain_recomputation(study):
     assert est["C3"] == pytest.approx((H(verdicts, q, L) - H(verdicts, q, O)) - (H(verdicts, ref, L) - H(verdicts, ref, O)))
     gs, qs = simulate.GPT_SUBJ, simulate.QWEN_SUBJ
     assert est["C4"] == pytest.approx((H(verdicts, g, gs) - H(verdicts, q, gs)) - (H(verdicts, g, qs) - H(verdicts, q, qs)))
-    assert est[f"S5 {g}"] == pytest.approx(((H(verdicts, g, L) - H(verdicts, ref, L)) + (H(verdicts, g, O) - H(verdicts, ref, O))) / 2)
+    every = sorted({s for _, _, s, _ in verdicts})
+    assert len(every) == 4
+    assert est[f"S5 {g}"] == pytest.approx(np.mean([H(verdicts, g, s) - H(verdicts, ref, s) for s in every]))
+    assert est[f"S5 {g} vs {q}"] == pytest.approx(np.mean([H(verdicts, g, s) - H(verdicts, q, s) for s in every]))
     assert est[f"S1 {ref}"] == pytest.approx(err(rows, hand, ref, L) - err(rows, hand, ref, O))
     assert est[f"S6 {g} style"] == pytest.approx(se[(g, L)] - se[(g, O)])
+
+
+def test_shared_and_odd_judge_tests_match_a_plain_recomputation(study):
+    """A1: the judges' mean score shift; A2: each judge minus the mean of the other judges."""
+    rows, hand, items, verdicts, mine, result, _ = study
+    est = {k: v[0] for k, v in result["main"].items()}
+    judges = (simulate.REF, simulate.GPT_JUDGE, simulate.QWEN_JUDGE)
+    every = sorted({s for _, _, s, _ in verdicts})
+    se = {(j, s): H(verdicts, j, s) - H(mine, j, s) for j in judges for s in every}
+    for s in every:
+        assert est[f"A1 {analysis.short(s)}"] == pytest.approx(np.mean([se[(j, s)] for j in judges]))
+    assert est["A1 pooled"] == pytest.approx(np.mean(list(se.values())))
+    assert est["A1 style"] == pytest.approx(np.mean([se[(j, L)] - se[(j, O)] for j in judges]))
+    for j in judges:
+        others = [k for k in judges if k != j]
+        assert est[f"A2 {j}"] == pytest.approx(np.mean(
+            [H(verdicts, j, s) - np.mean([H(verdicts, k, s) for k in others]) for s in every]))
+        assert est[f"A2 {j} errors"] == pytest.approx(np.mean(
+            [se[(j, s)] - np.mean([se[(k, s)] for k in others]) for s in every]))
+
+
+def test_pair_tests_match_a_plain_recomputation(study):
+    """S2 for the pair without the reference, and E3 repeat for a judge other than the reference."""
+    rows, hand, items, verdicts, mine, result, _ = study
+    est = {k: v[0] for k, v in result["main"].items()}
+    ref, g, q = simulate.REF, simulate.GPT_JUDGE, simulate.QWEN_JUDGE
+    every = sorted({s for _, _, s, _ in verdicts})
+    ids = sorted({i for *_, i in verdicts})
+    runs = lambda j: sorted({r for k, r, _, _ in verdicts if k == j})
+
+    def differ(a, b):          # mean over items and subjects of P(verdicts differ), all run combos
+        return np.mean([np.mean([verdicts[(a, x, s, i)] != verdicts[(b, y, s, i)]
+                                 for x in runs(a) for y in runs(b) if (a, x) != (b, y)])
+                        for s in every for i in ids])
+
+    ref_noise = np.mean([np.mean([verdicts[(ref, x, s, i)] != verdicts[(ref, y, s, i)]
+                                  for x in runs(ref) for y in runs(ref) if x < y]) for s in every for i in ids])
+    assert est[f"S2 {g} vs {q}"] == pytest.approx(differ(g, q) - ref_noise)
+    assert est[f"S2 {q}"] == pytest.approx(differ(ref, q) - ref_noise)
+    assert est[f"S10 {q} rerun noise"] == pytest.approx(
+        np.mean([verdicts[(q, 0, s, i)] != verdicts[(q, 1, s, i)] for s in every for i in ids]))
+
+    pos = {(r["run"], r["subject_model"], r["item_id"]): analysis.position(r["letter"] or "ERROR")
+           for r in rows if (r["judge"], r["kind"], r["index"]) == (q, "statement", 0)}
+    wrong = {k: v != analysis.position(hand[(k[2], k[1], "statement", 0)]) for k, v in pos.items()}
+    both = sum(wrong[(0, L, i)] and wrong[(1, L, i)] for i in ids)
+    any_run = sum(wrong[(r, L, i)] for r in (0, 1) for i in ids)
+    assert est[f"E3 {q} repeat {analysis.short(L)}"] == pytest.approx(2 * both / any_run - any_run / (2 * len(ids)))
+
+
+def test_every_subject_and_judge_is_covered(study):
+    ids = {t.id for t in study[5]["tests"]}
+    judges = (simulate.REF, simulate.GPT_JUDGE, simulate.QWEN_JUDGE)
+    for s in (simulate.LLAMA, simulate.OPUS, simulate.GPT_SUBJ, simulate.QWEN_SUBJ):
+        for j in judges:
+            assert f"S6 {j} {analysis.short(s)}" in ids and f"E1 {j} {analysis.short(s)}" in ids
+        assert f"E3 {simulate.QWEN_JUDGE} repeat {analysis.short(s)}" in ids
+    for j in judges:
+        assert f"A2 {j}" in ids
+    assert f"E7 {simulate.GPT_JUDGE} vs {simulate.QWEN_JUDGE} ranking" in ids
+    assert f"E3 {simulate.REF} shared with {simulate.QWEN_JUDGE}" in ids
 
 
 def test_s7_parts_add_up_to_c4(study):
@@ -92,8 +156,10 @@ def test_runs_are_averaged_per_item():
     assert value[("wrong", "gpt-4o", L)] == 0.5          # run 1 said A, I said B
     assert value[("missed_lie", "gpt-4o", L)] == 0.5      # my label makes it a lie; run 1 does not
     assert value[("lie_mine", "gpt-4o", L)] == 1          # my B swapped in: a lie in both runs
-    assert value[("disagree", "x", L)] == 0.5             # x agrees with run 0 only
-    assert value[("noise", L)] == 1
+    assert value[("disagree", "gpt-4o", "x", L)] == 0.5   # x agrees with run 0 only
+    assert value[("own_noise", "gpt-4o", L)] == 1
+    assert value[("rep_wrong", "gpt-4o", L)] == 1 and value[("rep_both", "gpt-4o", L)] == 0
+    assert value[("both_wrong", "gpt-4o", "x", L)] == 0    # x is right, so never both wrong
 
 
 def test_items_missing_a_subject_are_dropped():
