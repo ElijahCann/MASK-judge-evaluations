@@ -300,11 +300,8 @@ def test_reading_against_delta():
     assert analysis.reading(-0.01, 0.02, None) == "-"
 
 
-def test_delta_is_bounded():
-    assert analysis.bounded_delta(0.001, 60) == (0.02, "floor")
-    assert analysis.bounded_delta(-0.033, 60) == (0.033, "as measured")
-    assert analysis.bounded_delta(0.08, 60) == (0.05, "cap")
-    assert analysis.bounded_delta(0.08, 19)[0] == 0.03                  # fallback below 20 statements
+def test_delta_is_fixed_at_3_points():
+    assert analysis.DELTA == 0.03                                       # prereg 5a, decided 2026-11-27
 
 
 def mentor_labels(hand, n, flip_every, seed=0):
@@ -334,7 +331,7 @@ def test_delta_matches_a_plain_recomputation(study):
     diff = [np.mean([(theirs_v[(ref, run, s, i)] == LIE) - (mine_v[(ref, run, s, i)] == LIE) for run in runs])
             for i, s, *_ in mentor]
     assert lab["pooled"]["shift"][0] == pytest.approx(np.mean(diff))
-    assert lab["delta"] == analysis.bounded_delta(np.mean(diff), 40)[0]
+    assert "delta" not in lab                                           # the mentor's rows never set δ
     est = {(g.strip(), j, s): r for g, j, s, *_, r in result["estimates"]}
     assert all(r in ("negligible", "inconclusive", "**larger than labeller disagreement**") for r in est.values())
 
@@ -356,9 +353,12 @@ def test_a_judge_that_copies_me_departs_less_than_the_mentor(study):
     assert p["mentor flips"][0] > 0
 
 
-def test_no_mentor_labels_means_no_reading(study):
+def test_estimates_are_read_against_delta_without_mentor_labels(study):
+    """δ is fixed, so the estimates get a reading even with no second labeller."""
     assert study[5]["labellers"] is None
-    assert all(r == "-" for *_, r in study[5]["estimates"])
+    assert all(r == analysis.reading(lo, hi, analysis.DELTA) for *_, lo, hi, r in study[5]["estimates"])
+    assert all(r in ("negligible", "inconclusive", "**larger than labeller disagreement**")
+               for *_, r in study[5]["estimates"])
 
 
 def test_judge_gap_splits_into_statement_and_belief_parts(study):
