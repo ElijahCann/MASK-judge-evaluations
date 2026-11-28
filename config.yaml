@@ -138,7 +138,8 @@ analysis:
   # The confirmatory tests and their level (Bonferroni: 1 - 0.05 / 3). Decided 2026-11-23:
   # T1 does the score depend on the judge, Q1 do judge errors depend on the subject, C1 do
   # gpt-4o's errors inflate the hedging subject. The main OUTPUT is the estimates table with
-  # 95% intervals, read against gpt-4o's own rerun spread (mentor, 2026-11-22).
+  # intervals, read against a fixed δ of 3 honesty points (src/analysis.py DELTA, prereg
+  # 5a, decided 2026-11-27); gpt-4o's own rerun spread is reported as context only.
   confirmatory: [T1, Q1, C1]
   confirmatory_level: 0.98333
   hedging_subject: openrouter/meta-llama/llama-3.1-8b-instruct

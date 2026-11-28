@@ -1070,7 +1070,8 @@ def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedg
     """Everything the report needs, as data: {"main": {id: result}, "errors dropped": ...,
     "normalised": ..., "tests": [...], "n_items": n, "dropped_items": [...], ...}.
     `rows` must already include any cap variants (with_cap_variants). `mentor`: the second
-    labeller's labels, same keys as `hand`; they set δ (without them the estimates get no reading)."""
+    labeller's labels, same keys as `hand`; they feed the direct check (labeller_check) only and
+    never change δ, which is fixed (DELTA)."""
     judges = sorted({j for j, _, _, _ in verdicts})
     item_ids, dropped = common_items(verdicts)
     if not item_ids:
