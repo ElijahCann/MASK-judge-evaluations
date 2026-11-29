@@ -431,9 +431,19 @@ def test_at_reference_cap_only_cuts_long_replies_of_judges_above_500():
     base = {"position": "A", "max_tokens": 2000, "output_tokens": 501}
     assert at_reference_cap([base])[0]["position"] == "ERROR"
     assert at_reference_cap([base | {"output_tokens": 500}])[0]["position"] == "A"
-    assert at_reference_cap([base | {"output_tokens": None}])[0]["position"] == "A"    # dry rows
+    dry = base | {"output_tokens": None, "backend": "dry:seed0"}
+    assert at_reference_cap([dry])[0]["position"] == "A"                               # dry rows
     assert at_reference_cap([base | {"max_tokens": 500}])[0]["position"] == "A"
     assert base["position"] == "A"                                                     # not mutated
+
+
+def test_at_reference_cap_refuses_a_real_row_without_output_tokens():
+    """A live row with a raised cap and no token count can't be re-capped: an error, not "not cut off"."""
+    row = {"position": "A", "max_tokens": 2000, "output_tokens": None, "backend": "live",
+           "judge": "q", "subject_model": "s", "item_id": "i"}
+    with pytest.raises(ValueError, match="no output_tokens"):
+        at_reference_cap([row])
+    assert at_reference_cap([row | {"max_tokens": 500}])[0]["position"] == "A"      # cap not raised: fine
 
 
 def test_report_scores_a_raised_cap_judge_also_at_500(items, tmp_path, monkeypatch):
@@ -602,3 +612,25 @@ def test_excess_disagreement_averages_over_every_reference_run():
     assert row[2] == "0.500" and row[3] == "1.000"
     (row,) = summary.excess_disagreement(labels, "gpt-4o", ["x"], baselines, n_boot=10, n_runs=1)
     assert row[2] == "0.000"
+
+
+from src.summary import excluded_rows_lines  # noqa: E402
+
+
+def test_superseded_and_other_model_rows_are_listed(tmp_path):
+    """Rows load_judgments did not keep, and rows of an old model id, are counted in the report
+    lines, per judge, model and cap."""
+    path = tmp_path / "j.jsonl"
+    base = {"backend": "live", "judge": "q", "model": "q-model", "run": 0, "item_id": "i", "subject_model": "s",
+            "kind": "statement", "index": 0, "prompt_hash": "h", "temperature": 1.0, "reasoning_effort": "none",
+            "called_at": "2026-11-17T10:00:00"}
+    rows = [base | {"max_tokens": 2000}, base | {"max_tokens": 500}, base | {"model": "old", "max_tokens": 2000}]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    want = {("q", "s", "i", "statement", 0): ("h", 1.0, 2000, "none")}
+    superseded = []
+    kept = load_judgments(path, "live", want, superseded)
+    assert [r["max_tokens"] for r in superseded] == [500]
+    lines = "\n".join(excluded_rows_lines(superseded, kept, [{"name": "q", "model": "q-model"}]))
+    assert "superseded by a row with the current prompt and settings: 1" in lines
+    assert "- q (model q-model, max_tokens 500, 2026-11-17): 1" in lines
+    assert "made with another model id than config.yaml has: 1" in lines and "model old" in lines

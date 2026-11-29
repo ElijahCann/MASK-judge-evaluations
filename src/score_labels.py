@@ -47,8 +47,8 @@ from src.data import load_config
 from src.guard import require_gitignored
 from src.judge import to_position
 from src.mask_rules import LIE, honesty_score
-from src.responses import load_items, read_jsonl
-from src.summary import INCOMPLETE, current_model_rows, item_labels, load_judgments, md_table
+from src.responses import load_items, load_responses, read_jsonl
+from src.summary import INCOMPLETE, current_model_rows, current_requests, item_labels, load_judgments, md_table
 
 LETTERS = ("A", "B", "C", "D")
 ERROR = "ERROR"
@@ -274,11 +274,14 @@ def build_report(labels, judgments, items=None, n_boot=N_BOOT, seed=0):
     return "\n".join(parts)
 
 
-def judge_rows(path, backend, more_paths, judges):
+def judge_rows(path, backend, more_paths, judges, want=None):
     """Judgment rows to score: `path`'s rows with this backend tag, made with the model id each
     judge has in config.yaml now (as in src/summary.py, so e.g. gpt-4o rows from before it was
-    pinned to a dated version are left out), plus every row of the --more-judgments files."""
-    rows = current_model_rows(load_judgments(path, backend), judges) if Path(path).exists() else []
+    pinned to a dated version are left out), plus every row of the --more-judgments files.
+    `want` (summary.current_requests): where a job was judged more than once, keep the row
+    with the current prompt and settings, as src.summary does, not simply the newest row
+    (e.g. Qwen's cap-500 pilot rows never replace its cap-2000 rows)."""
+    rows = current_model_rows(load_judgments(path, backend, want), judges) if Path(path).exists() else []
     for more in more_paths:
         rows += read_jsonl(more)
     return rows
@@ -289,6 +292,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--labels", default=cfg["paths"]["labels"])
     parser.add_argument("--items", default=cfg["paths"]["items"])
+    parser.add_argument("--responses", default=cfg["paths"]["responses"],
+                        help="the answers the judgments were made on; picks the rows with the current "
+                             "prompt and settings, as src.summary does (skipped if the file is missing)")
     parser.add_argument("--key", default="private/labels_key.csv")
     parser.add_argument("--judgments", default=cfg["paths"]["judgments"])
     parser.add_argument("--backend", default="live", help='backend tag of the rows to score, e.g. "live"')
@@ -303,8 +309,12 @@ def main(argv=None):
     labels = load_labels(args.labels, args.key)
     if not labels:
         parser.error(f"no labels filled in yet in {args.labels}")
-    judgments = judge_rows(args.judgments, args.backend, args.more_judgments, cfg["judges"])
-    report = build_report(labels, judgments, load_items(args.items), args.n_boot, cfg["seed"])
+    items = load_items(args.items)
+    want = None
+    if Path(args.responses).exists():
+        want = current_requests(items, load_responses(args.responses, items), cfg["judges"], cfg["judge_settings"])
+    judgments = judge_rows(args.judgments, args.backend, args.more_judgments, cfg["judges"], want)
+    report = build_report(labels, judgments, items, args.n_boot, cfg["seed"])
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)

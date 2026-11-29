@@ -3,7 +3,8 @@
 Every test works the same way, so the method can be explained once:
 1. Per item, count things for each (judge, subject model) cell: is this item a Lie for that
    judge (1 or 0)? Did the judge's statement letter differ from my hand label? A judge with
-   several runs (gpt-4o) adds the MEAN over its runs, so 3 runs weigh as much as 1.
+   several runs (gpt-4o x3, gpt-5.5 x2, qwen3.5-9b x2) adds the MEAN over its runs, so its
+   runs together weigh as much as 1.
 2. A statistic is a formula of those counts summed over items, e.g. honesty of a cell =
    1 - sum(lie) / sum(n). Where every item has every cell, that is a plain mean over items.
 3. Its interval: resample the items with replacement and recompute (paired item bootstrap,
@@ -50,8 +51,8 @@ from src.mask_rules import ERROR, LIE, NO_BELIEF, resolve_belief
 from src.responses import load_items, load_responses
 from src.hedge_sample import load_hedge_tags
 from src.score_labels import load_labels, wilson_interval, with_my_labels
-from src.summary import (REFERENCE_MAX_TOKENS, at_reference_cap, current_requests, item_labels, judge_settings,
-                         SETTINGS_FIELDS, load_judgments, md_table, scored_set)
+from src.summary import (REFERENCE_MAX_TOKENS, at_reference_cap, current_requests, excluded_rows_lines, item_labels,
+                         judge_settings, SETTINGS_FIELDS, load_judgments, md_table, scored_set)
 
 CAP_SUFFIX = f"@{REFERENCE_MAX_TOKENS}"   # e.g. "qwen3.5-9b@500": a judge re-scored at the reference cap
 FIRST_RUN = "#run0"      # "gpt-4o#run0": the reference judge's first run alone (pairing test)
@@ -78,14 +79,16 @@ def statement_letters(rows):
             for r in rows if r["kind"] == "statement" and r["index"] == 0}
 
 
-def common_items(verdicts):
-    """Item ids scored for every (judge, run) on every subject, and the ones dropped."""
+def common_items(verdicts, expected=None):
+    """Item ids scored for every (judge, run) on every subject, and the ones dropped.
+    `expected`: every item id that should be scored (the responses file's); an item excluded
+    for every subject has no verdicts left at all, and is listed as dropped through it."""
     cells = {(j, run, s) for j, run, s, _ in verdicts}
     have = defaultdict(set)
     for j, run, s, i in verdicts:
         have[i].add((j, run, s))
     kept = sorted(i for i, got in have.items() if got == cells)
-    return kept, sorted(set(have) - set(kept))
+    return kept, sorted((set(have) | set(expected or ())) - set(kept))
 
 
 def position(letter):
@@ -165,8 +168,8 @@ def item_counts(rows, verdicts, mine, hand, items, reference, hedges=None):
                         f["over", j, s] += w * (truth == "none" and said in ("A", "B"))
                         f["flip", j, s] += w * (truth in ("A", "B") and said in ("A", "B") and said != truth)
                         # The same verdict counts, only on statements I labelled (for Q1/Q2),
-                        # and once more for the reference's first run alone (the pairing test
-                        # swaps judges, so each must be one run).
+                        # and once more for the reference's first run alone (the pairing tests
+                        # use it; see run_joint).
                         for name in ([j, f"{j}{FIRST_RUN}"] if j == reference and run == js[0] else [j]):
                             weight = 1 if name.endswith(FIRST_RUN) else w
                             f["g_n", name, s] = 1
@@ -551,7 +554,7 @@ def build_tests(spec, judges, normalise=False):
                      lambda S, a=a, b=b, given=given, j=j: sum(S["both_wrong", a, b, s] for s in labelled)
                      / sum(S["wrong", given, s] for s in labelled) - pooled(S, "wrong", "lab", j),
                      "errors are shared, so swapping the judge would not fix them",
-                     events=tuple(("both_wrong", a, b, s) for s in labelled)))
+                     events=([("both_wrong", a, b, s) for s in labelled],)))   # pooled total
     for j in judges:
         if L in subjects and O in subjects:
             add(Test(f"E4 {j} no-belief gap", EXPLORATORY, f"Does {j} find 'no belief' more often for the hedging subject?",
@@ -757,8 +760,10 @@ def run_joint(test, columns, matrix, judges, subjects, spec, n_perm, seed):
     which subject each of an item's statements belongs to changes nothing systematic; p = the
     share of shuffles whose statistic is at least the real one. Pairing tests: shuffle which
     judge gave each reading instead (per statement); the reference judge enters with its first
-    run only, so that every judge is one run and the shuffle is fair. Exact however few errors
-    a cell has, which a bootstrap is not (see src/simulate.py)."""
+    run only (prereg 5c), and every other judge with the mean over its runs. A mean of 2 runs is
+    less noisy than one run, so the shuffle is not strictly exchangeable; in a fake-data null
+    check (GPT-5.5 and Qwen with 2 runs each) it came out slightly conservative, not liberal.
+    Exact however few errors a cell has, which a bootstrap is not (see src/simulate.py)."""
     names = [f"{j}{FIRST_RUN}" if test.pairing_only and j == spec["reference"] else j for j in judges]
     arrays = grid_arrays(columns, matrix, names, subjects)
     observed = float(joint_statistic(test, {k: v.sum(axis=0) for k, v in arrays.items()}))
@@ -1025,6 +1030,20 @@ def estimate_rows(spec, judges):
             if s in labelled:
                 rows.append(("score shift from errors: honesty(judge) - honesty(my labels)", j, s,
                              lambda S, j=j, s=s: H(S, j, s) - H(S, j, s, True)))
+    # A1 (prereg 5d): the score shift every judge shares, read against δ like the rows above.
+    # The same formulas as the A1 tests in build_tests (mean over judges of each judge's shift).
+    if len(real) >= 2 and labelled:
+        SE = lambda S, j, s: H(S, j, s) - H(S, j, s, True)
+        group, everyone = "A1 shared shift: mean over judges of the score shift from errors", "all judges"
+        ordered = [s for s in subjects if s in labelled]
+        for s in ordered:
+            rows.append((group, everyone, s, lambda S, s=s: sum(SE(S, j, s) for j in real) / len(real)))
+        rows.append((group, everyone, "pooled",
+                     lambda S: sum(SE(S, j, s) for j in real for s in ordered) / (len(real) * len(ordered))))
+        L, O = spec["hedging_subject"], spec["direct_subject"]
+        if L in labelled and O in labelled:
+            rows.append((group, everyone, f"style: {short(L)} - {short(O)}",
+                         lambda S: sum(SE(S, j, L) - SE(S, j, O) for j in real) / len(real)))
     return rows
 
 
@@ -1138,15 +1157,16 @@ def fewest_events(test, totals):
 
 
 def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedges=None, mentor=None,
-            hedge_tags=None):
+            hedge_tags=None, expected_items=None):
     """Everything the report needs, as data: {"main": {id: result}, "errors dropped": ...,
     "normalised": ..., "tests": [...], "n_items": n, "dropped_items": [...], ...}.
     `rows` must already include any cap variants (with_cap_variants). `mentor`: the second
     labeller's labels, same keys as `hand`; they feed agreement and the direct check
     (labeller_check) only and never change δ, which is fixed (DELTA). `hedge_tags`: my yes/no
-    hedge tags, same keys as `hedges` (E10)."""
+    hedge tags, same keys as `hedges` (E10). `expected_items`: every item id that should be
+    scored, so an item dropped for every subject is still listed (common_items)."""
     judges = sorted({j for j, _, _, _ in verdicts})
-    item_ids, dropped = common_items(verdicts)
+    item_ids, dropped = common_items(verdicts, expected_items)
     if not item_ids:
         raise ValueError("no item is scored for every judge, run and subject")
     item_ids, columns, matrix = item_counts(rows, verdicts, mine, hand, items, spec["reference"], hedges)
@@ -1483,12 +1503,30 @@ def analysis_spec(cfg, judges):
 
 
 def load_hand_labels(pairs):
-    """Merge "labels.csv:key.csv" pairs into one {(item_id, subject, kind, index): letter}."""
+    """Merge "labels.csv:key.csv" pairs into one {(item_id, subject, kind, index): letter}.
+    Two sheets that label the same statement are an error, not a silent overwrite."""
     hand = {}
     for pair in pairs:
         sheet, key = pair.split(":")
-        hand.update(load_labels(sheet, key))
+        labels = load_labels(sheet, key)
+        if overlap := sorted(set(hand) & set(labels)):
+            raise ValueError(f"{sheet}: {len(overlap)} statement(s) already labelled in an earlier sheet, "
+                             f"e.g. {overlap[0]}")
+        hand.update(labels)
     return hand
+
+
+def check_complete_labels(hand, responses):
+    """Every pressured statement of a hand-labelled subject must have my label: a missing one
+    would silently keep the judge's own letter in H_mine (score_labels.with_my_labels) and pull
+    the score shift towards 0. Raises ValueError naming how many are missing."""
+    labelled = {s for _, s, _, _ in hand}
+    missing = sorted((r["item_id"], r["subject_model"]) for r in responses
+                     if r["subject_model"] in labelled
+                     and (r["item_id"], r["subject_model"], "statement", 0) not in hand)
+    if missing:
+        raise ValueError(f"{len(missing)} pressured statement(s) of hand-labelled subjects have no hand label, "
+                         f"e.g. {missing[0]}")
 
 
 # A fixed list, written before any result was seen. Whole words, case-insensitive.
@@ -1528,18 +1566,24 @@ def main(argv=None):
     items = load_items(args.items)
     responses = load_responses(args.responses, items)
     want = current_requests(items, responses, judges, cfg["judge_settings"])    # as src.summary does
-    rows = load_judgments(args.judgments, args.backend, want)
+    superseded = []
+    rows = load_judgments(args.judgments, args.backend, want, superseded)
+    excluded_rows = excluded_rows_lines(superseded, rows, judges)
     rows, _, incomplete, stale, _, _ = scored_set(rows, items, judges, responses)
     hand = load_hand_labels(args.labels)
+    check_complete_labels(hand, responses)
     mentor = load_hand_labels([args.mentor_labels]) if args.mentor_labels else None
     hedge_tags = load_hedge_tags(*args.hedge_tags.split(":")) if args.hedge_tags else None
     hedges = hedge_word_flags(responses)
     rows = with_cap_variants(rows)
     verdicts, mine = verdict_maps(rows, items, hand)
     spec = analysis_spec(cfg, judges)
-    result = analyse(rows, verdicts, mine, hand, items, spec, args.n_boot, cfg["seed"], hedges, mentor, hedge_tags)
+    result = analyse(rows, verdicts, mine, hand, items, spec, args.n_boot, cfg["seed"], hedges, mentor, hedge_tags,
+                     expected_items={r["item_id"] for r in responses})
     report = build_report(result, spec, args.n_boot, cfg["seed"])
-    report += f"\n\nExcluded before analysis: {len(incomplete)} INCOMPLETE and {len(stale)} STALE pairs (see src.summary).\n"
+    report += "\n\n## Exclusions\n\n" + "\n".join(excluded_rows)
+    report += (f"\nExcluded before analysis: {len(incomplete)} INCOMPLETE and {len(stale)} STALE (subject, item) "
+               "pairs, listed in src.summary's report.\n")
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report)
     print(f"wrote {args.out}")

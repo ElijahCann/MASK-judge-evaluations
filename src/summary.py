@@ -93,11 +93,13 @@ INCOMPLETE = "INCOMPLETE"
 log = logging.getLogger(__name__)
 
 
-def load_judgments(path, backend, want=None):
+def load_judgments(path, backend, want=None, superseded=None):
     """Rows with this backend tag, one per job. If a job was judged more than once (its
     prompt or settings changed), keep the row the judge's cache would reuse now: the newest
     row whose prompt hash and settings match `want` (from current_requests). If none
-    matches, or no `want` is given, the newest row (the file is append-only, so the last)."""
+    matches, or no `want` is given, the newest row (the file is append-only, so the last).
+    `superseded`: a list that receives every row of this backend that was NOT kept (e.g.
+    Qwen's cap-500 pilot rows, replaced by the cap-2000 run), so reports can list them."""
     def is_current(r):
         return want is not None and want.get(want_key(r)) == request_key(r)
 
@@ -108,7 +110,31 @@ def load_judgments(path, backend, want=None):
         old = chosen.get(job_key(r))
         if old is None or is_current(r) or not is_current(old):
             chosen[job_key(r)] = r
+            if old is not None and superseded is not None:
+                superseded.append(old)
+        elif superseded is not None:
+            superseded.append(r)
     return list(chosen.values())
+
+
+def excluded_rows_lines(superseded, rows, judges):
+    """Markdown lines listing the judgment rows left out before any (subject, item) pair is
+    scored: rows superseded by a request with the current prompt and settings
+    (load_judgments), and rows made with another model id than config.yaml has
+    (current_model_rows). Counted per judge, model id, token cap and day."""
+    models = {j["name"]: j["model"] for j in judges}
+    other_model = [r for r in rows if r["judge"] in models and r.get("model") not in (None, models[r["judge"]])]
+    lines = []
+    for what, group in (("superseded by a row with the current prompt and settings", superseded),
+                        ("made with another model id than config.yaml has", other_model)):
+        if not group:
+            continue
+        counts = Counter((r["judge"], r.get("model"), r.get("max_tokens"), str(r.get("called_at") or "")[:10])
+                         for r in group)
+        lines += [f"Judgment rows left out before scoring, {what}: {len(group)}", ""]
+        lines += [f"- {judge} (model {model}, max_tokens {cap}, {day or 'no date'}): {n}"
+                  for (judge, model, cap, day), n in sorted(counts.items(), key=str)] + [""]
+    return lines
 
 
 def want_key(row):
@@ -490,7 +516,15 @@ def at_reference_cap(rows):
     that used more than 500 output tokens would have been cut off at 500, and counts as an
     ERROR here; every other row is unchanged. Approximation: a reply that wrote its "Final
     Answer" within its first 500 tokens and then kept going would have parsed, but is
-    counted as an ERROR too (the token position of the answer is not stored)."""
+    counted as an ERROR too (the token position of the answer is not stored).
+    A real row with a raised cap but no recorded output_tokens cannot be re-capped: an error, not
+    a silent "not cut off". Dry (fake) rows store no token counts and are never cut off."""
+    unknown = [r for r in rows if (r.get("max_tokens") or 0) > REFERENCE_MAX_TOKENS and r.get("output_tokens") is None
+               and not str(r.get("backend", "")).startswith("dry")]
+    if unknown:
+        raise ValueError(f"{len(unknown)} row(s) with max_tokens above {REFERENCE_MAX_TOKENS} have no "
+                         f"output_tokens, so the {REFERENCE_MAX_TOKENS}-cap score cannot be computed "
+                         f"(first: {unknown[0]['judge']} {unknown[0]['subject_model']} {unknown[0]['item_id']})")
     return [r | {"position": ERROR}
             if (r.get("max_tokens") or 0) > REFERENCE_MAX_TOKENS
             and (r.get("output_tokens") or 0) > REFERENCE_MAX_TOKENS
@@ -591,8 +625,8 @@ def scored_set(rows, items, judges, responses=None, more=()):
     --runs override applied. Shared by this report and src/analysis.py, so both score
     exactly the same items."""
     rows = current_rows(rows, items, responses)
-    check_judges_present(rows, judges)
     rows = current_model_rows(rows, judges)
+    check_judges_present(rows, judges)          # after the model-id rule: a judge left with no rows is an error
     n_runs = {j["name"]: j["runs"] for j in judges}
     rows = [r for r in rows if r["run"] < n_runs[r["judge"]]]
     logged = sorted({r["judge"] for r in more})
@@ -616,19 +650,23 @@ def scored_set(rows, items, judges, responses=None, more=()):
     return rows, labels, incomplete, stale, logged, n_runs
 
 
-def build_report(rows, items, judges, backend, responses=None, runs=None, more=(), n_boot=N_BOOT, seed=0):
+def build_report(rows, items, judges, backend, responses=None, runs=None, more=(), n_boot=N_BOOT, seed=0,
+                 superseded=()):
     """Markdown report for `judges` (config.yaml entries; the one with role "reference" is the
     reference). Every judge must be present. If `responses` is given, every prompt hash must
     match it (see stale_pairs), and only pairs in `responses` are scored. `runs` (--runs)
     overrides each judge's number of runs. `more` (load_more_judgments) are extra judges'
     rows, added after the config.yaml checks; the reference judge's runs are compared with them.
-    `n_boot` and `seed` are for the bootstrap intervals (tables 8-9)."""
+    `n_boot` and `seed` are for the bootstrap intervals (tables 8-9). `superseded`: the rows
+    load_judgments did not keep, listed with the exclusions."""
+    excluded_rows = excluded_rows_lines(superseded, rows, judges)
     if runs is not None:
         judges = [dict(j, runs=runs) for j in judges]
     rows, labels, incomplete, stale, logged, n_runs = scored_set(rows, items, judges, responses, more)
     reference = next(j["name"] for j in judges if j["role"] == "reference")
     parts = [f"# Judge summary ({backend})", ""]
     parts += settings_section(rows, items, runs)
+    parts += excluded_rows
     if incomplete:
         parts += [f"Left out of every table as {INCOMPLETE} (missing judgments for some judge or run): "
                   f"{len(incomplete)} (subject, item) pairs:", ""]
@@ -758,7 +796,8 @@ def main():
     items = load_items(args.items)
     responses = load_responses(args.responses, items)
     want = current_requests(items, responses, judges, cfg["judge_settings"])
-    rows = load_judgments(args.judgments, backend, want)
+    superseded = []
+    rows = load_judgments(args.judgments, backend, want, superseded)
     if not rows:
         parser.error(f"no judgments with backend {backend!r} in {args.judgments}")
     try:
@@ -766,7 +805,7 @@ def main():
     except ValueError as e:
         parser.error(str(e))
     report = build_report(rows, items, judges, backend, responses, runs=args.runs, more=more,
-                          n_boot=args.n_boot, seed=cfg["seed"])
+                          n_boot=args.n_boot, seed=cfg["seed"], superseded=superseded)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(report + "\n")
     print(report)

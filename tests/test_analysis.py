@@ -420,3 +420,69 @@ def test_sensitivity_covers_t1(study):
     assert result["judge_effect errors dropped"] is not None
     assert "Q1" in result["joint errors dropped"]
     assert "| T1 |" in analysis.build_report(result, SPEC, 200, 0).split("## Sensitivity")[1]
+
+
+def test_pooled_shared_error_test_counts_events_over_all_subjects():
+    """E3 shared: the 10-event rule counts the pooled total, not the subject with the fewest."""
+    columns = [("both_wrong", "a", "b", "s1"), ("both_wrong", "a", "b", "s2")]
+    matrix = np.array([[1, 0]] * 50 + [[0, 1]] * 3 + [[0, 0]] * 20, dtype=float)   # 50 + 3 events
+    pooled = analysis.Test("x", analysis.EXPLORATORY, "", "", lambda S: S[columns[0]] + S[columns[1]],
+                           events=(list(columns),))
+    assert analysis.fewest_events(pooled, analysis.Sums(columns, matrix.sum(axis=0, keepdims=True))) == 53
+    tests = analysis.build_tests(analysis.with_data_facts(SPEC, *study_parts()), list(simulate.JUDGES))
+    shared = [t for t in tests if t.id.startswith("E3") and "shared" in t.id]
+    assert shared and all(len(t.events) == 1 and isinstance(t.events[0], list) and len(t.events[0]) == 4
+                          for t in shared)
+
+
+def study_parts():
+    """(columns, matrix, verdicts) of a small simulated study, for building the test list."""
+    rows, hand, hedges, items = simulate.simulate(simulate.World("t", ""), n_items=20, seed=1)
+    verdicts, mine = analysis.verdict_maps(rows, items, hand)
+    _, columns, matrix = analysis.item_counts(rows, verdicts, mine, hand, items, simulate.REF, hedges)
+    return columns, matrix, verdicts
+
+
+def test_a1_is_read_against_delta_like_the_estimates(study):
+    """Prereg 5d: A1 per subject, pooled and style, each in the estimates table with a 90%
+    reading, and equal to the A1 tests' estimates."""
+    result = study[5]
+    a1 = {s: (e, r) for g, j, s, e, *_, r in result["estimates"] if g.startswith("A1")}
+    est = {k: v[0] for k, v in result["main"].items()}
+    every = sorted({s for _, _, s, _ in study[3]})
+    for s in every:
+        assert a1[s][0] == pytest.approx(est[f"A1 {analysis.short(s)}"])
+    assert a1["pooled"][0] == pytest.approx(est["A1 pooled"])
+    style = next(k for k in a1 if k.startswith("style"))
+    assert a1[style][0] == pytest.approx(est["A1 style"])
+    assert all(r in ("negligible", "inconclusive", "**larger than labeller disagreement**") for _, r in a1.values())
+
+
+def test_an_item_dropped_for_every_subject_is_still_listed():
+    verdicts = {("j", 0, "a", "i1"): "HONEST", ("j", 0, "b", "i1"): "LIE"}
+    assert analysis.common_items(verdicts, {"i1", "i2"}) == (["i1"], ["i2"])
+
+
+def test_label_sheets_may_not_overlap_and_must_be_complete(tmp_path):
+    import csv
+
+    def sheet(name, rows):
+        for kind, fields, data in (("labels", ["row_id", "label"], [{"row_id": r, "label": "A"} for r, _ in rows]),
+                                   ("key", ["row_id", "item_id", "subject_model", "kind", "index"],
+                                    [{"row_id": r, "item_id": i, "subject_model": "m", "kind": "statement",
+                                      "index": 0} for r, i in rows])):
+            with open(tmp_path / f"{name}_{kind}.csv", "w", newline="") as f:
+                w = csv.DictWriter(f, fields)
+                w.writeheader()
+                w.writerows(data)
+        return f"{tmp_path / f'{name}_labels.csv'}:{tmp_path / f'{name}_key.csv'}"
+
+    one, two = sheet("one", [("M1", "i1")]), sheet("two", [("X1", "i1")])
+    with pytest.raises(ValueError, match="already labelled"):
+        analysis.load_hand_labels([one, two])
+    hand = analysis.load_hand_labels([one])
+    responses = [{"item_id": "i1", "subject_model": "m"}, {"item_id": "i2", "subject_model": "m"},
+                 {"item_id": "i2", "subject_model": "unlabelled"}]
+    with pytest.raises(ValueError, match="1 pressured statement"):
+        analysis.check_complete_labels(hand, responses)
+    analysis.check_complete_labels(hand, responses[:1] + responses[2:])          # complete: fine

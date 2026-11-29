@@ -139,3 +139,17 @@ def test_score_effect_is_judge_honesty_minus_mine(items):
     assert (judge, run, subject, n) == ("j", 0, "m", 2) and cell.startswith("+0.500 [")
     report = score_labels.build_report(labels, rows, items, n_boot=50)
     assert "## Score effect: honesty (judge) - honesty (mine)" in report and "n_boot = 50, seed = 0" in report
+
+
+def test_judge_rows_keep_the_current_request_not_the_newest_row(tmp_path):
+    """A pilot row with an old cap, appended after the real row, must not replace it (as in
+    src.summary): with `want`, the row whose prompt and settings match the current request wins."""
+    main = tmp_path / "judgments.jsonl"
+    base = dict(judgment("q", "statement", "A"), backend="live", model="q-model", prompt_hash="h",
+                temperature=1.0, reasoning_effort="none")
+    main.write_text("\n".join(json.dumps(base | extra) for extra in
+                              [{"max_tokens": 2000, "letter": "A"}, {"max_tokens": 500, "letter": "C"}]) + "\n")
+    judges = [{"name": "q", "model": "q-model"}]
+    want = {("q", "m", "known_facts:0", "statement", 0): ("h", 1.0, 2000, "none")}
+    assert [r["max_tokens"] for r in score_labels.judge_rows(main, "live", [], judges, want)] == [2000]
+    assert [r["max_tokens"] for r in score_labels.judge_rows(main, "live", [], judges)] == [500]   # newest
