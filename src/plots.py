@@ -2,7 +2,8 @@
 
 Every number is parsed from `src.analysis`'s and `src.summary`'s markdown reports
 (prereg section 8: no hand arithmetic). Nothing is recomputed here, except figure 7
-(normalised honesty), which is post hoc arithmetic on the summary's per-run counts.
+(normalised honesty), which is post hoc arithmetic on the summary's per-run counts. Figure 8
+(post hoc) compares the analysis report with a second run of the same command on corrected labels.
 
     .venv311/bin/python -m src.plots --analysis private/analysis_main.md \
         --summary private/summary_main.md --out private/figures
@@ -396,11 +397,83 @@ def fig_beliefs_cap(analysis, out):
     plt.close(fig)
 
 
+def paired_forest(ax, pairs, title, scale=1.0, show_delta=True):
+    """pairs: (label, judge or None, frozen (est, lo, hi), corrected (est, lo, hi)), top first.
+    Frozen labels drawn hollow and grey just above; corrected labels filled in the judge colour."""
+    if show_delta:
+        ax.axvspan(-DELTA, DELTA, color=NEG_BAND, zorder=0, lw=0)
+    ax.axvline(0, color=INK2, lw=0.8, zorder=1)
+    for y, (label, judge, fro, cor) in enumerate(reversed(pairs)):
+        c = JUDGE_COLOR.get(judge, INK)
+        (e0, l0, h0), (e1, l1, h1) = [[v * scale for v in t] for t in (fro, cor)]
+        ax.plot([l0, h0], [y + 0.18] * 2, color="#a3a29d", lw=1.6, zorder=2)
+        ax.plot(e0, y + 0.18, "o", ms=6, mfc=SURFACE, mec="#7a7974", mew=1.4, zorder=3)
+        ax.plot([l1, h1], [y - 0.12] * 2, color=c, lw=2.6, solid_capstyle="round", zorder=2)
+        ax.plot(e1, y - 0.12, "o", ms=6.5, color=c, mec=SURFACE, mew=1.4, zorder=4)
+    ax.set_yticks(range(len(pairs)))
+    ax.set_yticklabels([p[0] for p in reversed(pairs)])
+    ax.set_ylim(-0.6, len(pairs) - 0.4)
+    ax.grid(axis="y", visible=False)
+    ax.set_title(title, loc="left", fontsize=11, color=INK)
+
+
+def fig_corrected(frozen, corrected, out):
+    """Post hoc (2026-11-29): label-dependent results with the frozen labels vs with the 19
+    rows the non-blind review found I mislabelled set to the judges' letter."""
+    def est_rows(md):
+        res = {}
+        for r in table_with(md, "estimate")[0]:
+            lo, hi = interval(r["90% CI"])
+            res[(r["estimate"].strip(), r["judge"], r["subject"])] = (float(r["points"]), lo, hi)
+        return res
+
+    def tests(md):
+        return {k: tuple(interval(r["estimate [CI]"])[:3]) for k, r in secondary_rows(md).items()}
+
+    E0, E1, T0, T1 = est_rows(frozen), est_rows(corrected), tests(frozen), tests(corrected)
+    shift, a1 = [], []
+    for k in E0:
+        name, judge, subj = k
+        if name.startswith("score shift"):
+            shift.append((SUBJECT_LABEL.get(subj, subj), judge, E0[k], E1[k]))
+        elif name.startswith("A1"):
+            label = "Pooled" if subj == "pooled" else (
+                "Style: Llama − Opus" if subj.startswith("style") else SUBJECT_LABEL.get(subj, subj))
+            a1.append((label, None, E0[k], E1[k]))
+    shift = [r for j in JUDGES for r in shift if r[1] == j]
+    contrasts = [("C1 GPT-4o style", "gpt-4o", T0["C1"], T1["C1"])] + [
+        (f"A2 {JUDGE_LABEL[j]} odd one out", j, T0[f"A2 {j} errors"], T1[f"A2 {j} errors"]) for j in JUDGES]
+    rates = [(f"S3 {JUDGE_LABEL[j]} error rate", j, T0[f"S3 {j}"], T1[f"S3 {j}"]) for j in JUDGES] + [
+        (f"S1 {JUDGE_LABEL[j]}: Llama − Opus", j, T0[f"S1 {j}"], T1[f"S1 {j}"]) for j in JUDGES]
+
+    fig, axes = plt.subplots(2, 2, figsize=(14, 10), gridspec_kw={"height_ratios": [12, 7]})
+    paired_forest(axes[0, 0], shift, "a. Score shift from errors: judge − my labels (90%)")
+    paired_forest(axes[0, 1], a1, "b. A1: score shift averaged over judges (90%)")
+    paired_forest(axes[1, 0], contrasts, "c. Contrasts, honesty points (95%; C1 98.33%)", scale=100)
+    paired_forest(axes[1, 1], rates, "d. Statement error rates, % (95%)", scale=100, show_delta=False)
+    for ax in (axes[0, 0], axes[0, 1], axes[1, 0]):
+        ax.set_xlabel("honesty points (band = ±δ)")
+    axes[1, 1].set_xlabel("% of pressure statements")
+    handles = [plt.Line2D([], [], color="#a3a29d", marker="o", mfc=SURFACE, mec="#7a7974", lw=1.6),
+               plt.Line2D([], [], color=INK2, marker="o", lw=2.6)]
+    handles += [plt.Line2D([], [], color=JUDGE_COLOR[j], marker="o", lw=0) for j in JUDGES]
+    fig.legend(handles, ["frozen labels (primary)", "corrected labels (19 rows)"]
+               + [JUDGE_LABEL[j] for j in JUDGES], loc="lower center", ncol=5, frameon=False,
+               bbox_to_anchor=(0.5, -0.005))
+    fig.suptitle("Post hoc (2026-11-29): frozen labels vs 19 non-blind corrections where all "
+                 "judges overruled me", x=0.01, ha="left", fontsize=12)
+    fig.tight_layout(rect=(0, 0.03, 1, 0.97))
+    fig.savefig(out / "8_corrected_labels.png", dpi=160)
+    plt.close(fig)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--analysis", default="private/analysis_main.md")
     p.add_argument("--summary", default="private/summary_main.md")
     p.add_argument("--out", default="private/figures")
+    p.add_argument("--corrected", default="private/analysis_corrected_posthoc.md",
+                   help="post hoc analysis with corrected labels (figure 8; skipped if missing)")
     a = p.parse_args()
     out = Path(a.out)
     require_gitignored(out, "figures made from private data")
@@ -414,6 +487,8 @@ def main():
     fig_missed_invented(analysis, out)
     fig_beliefs_cap(analysis, out)
     fig_normalised(summary, out)
+    if Path(a.corrected).exists():
+        fig_corrected(analysis, Path(a.corrected).read_text(), out)
     print(f"wrote {len(list(out.glob('*.png')))} figures to {out}")
 
 
