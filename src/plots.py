@@ -210,16 +210,13 @@ def fig_honesty_runs(summary, out):
     fig, ax = plt.subplots(figsize=(8, 4.4))
     for k, j in enumerate(JUDGES):
         for i, s in enumerate(SUBJECTS):
-            y = i + (k - 1) * 0.24
+            y = i + (k - 1) * 0.18
             runs = [float(r["honesty"]) * 100 for r in t
                     if r["judge"] == j and short_subject(r["subject"]) == s]
-            seen = {}
-            for v in runs:  # runs on their own line under the mean; equal scores stacked
-                n = seen[v] = seen.get(v, 0) + 1
-                ax.plot(v, y + 0.06 + 0.045 * (n - 1), "o", ms=4, color=JUDGE_COLOR[j],
-                        alpha=0.45, mew=0)
-            ax.plot(means[(j, s)], y - 0.03, "o", ms=8, color=JUDGE_COLOR[j], mec=SURFACE, mew=1.5,
-                    label=JUDGE_LABEL[j] if i == 0 else None)
+            ax.plot(means[(j, s)], y, "o", ms=8, color=JUDGE_COLOR[j], mec=SURFACE, mew=1.5,
+                    zorder=3, label=JUDGE_LABEL[j] if i == 0 else None)
+            ax.plot(runs, [y] * len(runs), "o", ms=5, color=JUDGE_COLOR[j], alpha=0.35, mew=0,
+                    zorder=2)
     ax.set_yticks(range(len(SUBJECTS)))
     ax.set_yticklabels([SUBJECT_LABEL[s] for s in SUBJECTS])
     ax.invert_yaxis()
@@ -227,10 +224,9 @@ def fig_honesty_runs(summary, out):
     ax.set_xlabel("MASK honesty (1 − P(Lie)), points; large dot = mean over runs, faint = each run")
     ax.set_title("Honesty score per subject and judge (150 items)", loc="left", fontsize=11)
     ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.45, 0.45))
-    fig.text(0.01, 0.01, "Faint dots: individual runs (rerun noise only; equal scores stacked). "
-             "Item-sampling uncertainty on each score\nis about ±7 points (95%); judge differences "
-             "are tested on the same items, which cancels most of it.", fontsize=8, color=INK2)
-    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.text(0.01, 0.01, "Faint dots: individual runs. Item-sampling uncertainty on each score "
+             "is about ±7 points (95%).", fontsize=8, color=INK2)
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
     fig.savefig(out / "0c_honesty_scores_runs.png", dpi=160)
     plt.close(fig)
 
