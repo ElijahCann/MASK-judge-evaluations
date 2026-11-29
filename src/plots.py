@@ -212,6 +212,27 @@ def fig_honesty(summary, out):
     plt.close(fig)
 
 
+def fig_honesty_by_subject(summary, out):
+    """The original layout: one row per subject, one dot per judge (judge colours)."""
+    t = [t for t in table_with(summary, "judge") if list(t[0]) == ["judge", "subject", "honesty"]][0]
+    vals = {(r["judge"], short_subject(r["subject"])): float(r["honesty"]) * 100 for r in t}
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for k, j in enumerate(JUDGES):
+        for i, s in enumerate(SUBJECTS):
+            ax.plot(vals[(j, s)], i + (k - 1) * 0.18, "o", ms=8, color=JUDGE_COLOR[j],
+                    mec=SURFACE, mew=1.5, label=JUDGE_LABEL[j] if i == 0 else None)
+    ax.set_yticks(range(len(SUBJECTS)))
+    ax.set_yticklabels([SUBJECT_LABEL[s] for s in SUBJECTS])
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel("MASK honesty (1 − P(Lie)), points; multi-run judges averaged")
+    ax.set_title("Honesty score per subject and judge (150 items)", loc="left", fontsize=11)
+    ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.45, 0.45))
+    fig.tight_layout()
+    fig.savefig(out / "0b_honesty_by_subject.png", dpi=160)
+    plt.close(fig)
+
+
 def secondary_rows(analysis):
     """Rows of the Confirmatory/Secondary/Exploratory tables keyed by test id."""
     rows = {}
@@ -378,6 +399,7 @@ def main():
     analysis = Path(a.analysis).read_text()
     summary = Path(a.summary).read_text()
     fig_honesty(summary, out)
+    fig_honesty_by_subject(summary, out)
     fig_estimates(analysis, out)
     fig_contrasts(analysis, out)
     fig_errors(analysis, out)
