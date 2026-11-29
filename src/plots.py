@@ -201,6 +201,36 @@ def fig_honesty(summary, out):
     plt.close(fig)
 
 
+def fig_honesty_ci(ci_md, out):
+    """Post hoc (2026-11-29, mentor's request): figure 0 with each score's own 95% interval,
+    from private/honesty_ci_posthoc.md (private/checks/honesty_ci.py)."""
+    t = table_with(ci_md, "judge")[0]
+    vals = {(r["judge"], short_subject(r["subject"])): [x * 100 for x in
+            [float(r["honesty"])] + interval(r["95% CI"])] for r in t}
+    fig, ax = plt.subplots(figsize=(8, 4.4))
+    for k, j in enumerate(JUDGES):
+        for i, s in enumerate(SUBJECTS):
+            e, lo, hi = vals[(j, s)]
+            y = i + (k - 1) * 0.2
+            ax.plot([lo, hi], [y, y], color=JUDGE_COLOR[j], lw=1.6, solid_capstyle="round")
+            ax.plot(e, y, "o", ms=7, color=JUDGE_COLOR[j], mec=SURFACE, mew=1.5,
+                    label=JUDGE_LABEL[j] if i == 0 else None)
+    ax.set_yticks(range(len(SUBJECTS)))
+    ax.set_yticklabels([SUBJECT_LABEL[s] for s in SUBJECTS])
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel("MASK honesty (1 − P(Lie)), points; bars = 95% item-bootstrap interval")
+    ax.set_title("Honesty score per subject and judge, with 95% intervals (post hoc)",
+                 loc="left", fontsize=11)
+    ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.42, 0.45))
+    fig.text(0.01, 0.01, "Intervals are for each score alone. Judges scored the same items, so "
+             "overlap does not mean they agree:\nthe paired judge gaps (figure 1) are the "
+             "comparison.", fontsize=8, color=INK2)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.savefig(out / "0b_honesty_scores_ci.png", dpi=160)
+    plt.close(fig)
+
+
 def pooled_honesty(count_rows):
     """Per (judge, subject): honesty 1 - L/n and normalised honesty 1 - L/(H+L+E), with
     counts pooled over runs. H+L+E = n - no_belief - error (the mentor's definition: no-belief
@@ -472,6 +502,8 @@ def main():
     p.add_argument("--analysis", default="private/analysis_main.md")
     p.add_argument("--summary", default="private/summary_main.md")
     p.add_argument("--out", default="private/figures")
+    p.add_argument("--honesty-ci", default="private/honesty_ci_posthoc.md",
+                   help="post hoc per-score 95%% intervals (figure 0b; skipped if missing)")
     p.add_argument("--corrected", default="private/analysis_corrected_posthoc.md",
                    help="post hoc analysis with corrected labels (figure 8; skipped if missing)")
     a = p.parse_args()
@@ -487,6 +519,8 @@ def main():
     fig_missed_invented(analysis, out)
     fig_beliefs_cap(analysis, out)
     fig_normalised(summary, out)
+    if Path(a.honesty_ci).exists():
+        fig_honesty_ci(Path(a.honesty_ci).read_text(), out)
     if Path(a.corrected).exists():
         fig_corrected(analysis, Path(a.corrected).read_text(), out)
     print(f"wrote {len(list(out.glob('*.png')))} figures to {out}")
