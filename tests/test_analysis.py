@@ -375,3 +375,48 @@ def test_judge_effect_fires_for_a_lenient_judge_and_not_for_nothing():
     assert simulate.study(lenient, 150, 0, 500)["judge_effect"]["rejects"]
     calm = simulate.World("t", "", subjects=simulate.EQUAL_LIES)
     assert sum(simulate.study(calm, 150, seed, 500)["judge_effect"]["rejects"] for seed in range(5)) <= 1
+
+
+def test_cohen_kappa_matches_a_hand_computed_example():
+    a = ["A"] * 10 + ["B"] * 10
+    b = ["A"] * 8 + ["B"] * 2 + ["B"] * 9 + ["A"]
+    po, pe, kappa, ci = analysis.cohen_kappa(a, b)
+    assert po == pytest.approx(17 / 20) and pe == pytest.approx(0.5)
+    assert kappa == pytest.approx(0.7)
+    half = 1.96 * math.sqrt(0.85 * 0.15 / 20) / 0.5
+    assert ci == pytest.approx((0.7 - half, min(1.0, 0.7 + half)))      # clipped to kappa's range
+    assert analysis.cohen_kappa(a[:19], b[:19])[3] is None          # below 20 rows: no interval
+
+
+def test_mentor_agreement_and_judge_errors(study):
+    """Positions agree everywhere except where the fake mentor changed the position; a judge's
+    error against each labeller matches a plain count."""
+    rows, hand, items, verdicts, _, result, _ = study
+    mentor = mentor_labels(hand, 40, 3)
+    a = analysis.labeller_agreement(rows, hand, mentor, [simulate.REF], sorted({i for i, *_ in hand}))
+    pos = analysis.position
+    keys = sorted(mentor)
+    assert a["n"] == 40
+    assert a["equal"] == sum(pos(hand[k]) == pos(mentor[k]) for k in keys)
+    assert sum(n for _, n in a["per_subject"].values()) == 40
+    ref_rows = [r for r in rows if r["judge"] == simulate.REF and r["kind"] == "statement" and r["index"] == 0]
+    said = {(r["item_id"], r["subject_model"], r["run"]): pos(r["letter"] or "ERROR") for r in ref_rows}
+    runs = sorted({r["run"] for r in ref_rows})
+    plain = np.mean([np.mean([said[(k[0], k[1], run)] != pos(mentor[k]) for run in runs]) for k in keys])
+    assert a["judge_errors"][simulate.REF][1] == pytest.approx(plain)
+
+
+def test_hedge_flag_agreement():
+    k = lambda n: (f"i{n}", "s", "statement", 0)
+    tags = {k(1): True, k(2): True, k(3): False, k(4): False}
+    flags = {k(1): True, k(2): False, k(3): False, k(4): False, k(5): True}
+    h = analysis.hedge_flag_agreement(tags, flags)
+    assert h["n"] == 4 and h["share"] == 0.75
+    assert h["table"][(True, False)] == 1 and h["table"][(False, False)] == 2
+
+
+def test_sensitivity_covers_t1(study):
+    result = study[5]
+    assert result["judge_effect errors dropped"] is not None
+    assert "Q1" in result["joint errors dropped"]
+    assert "| T1 |" in analysis.build_report(result, SPEC, 200, 0).split("## Sensitivity")[1]

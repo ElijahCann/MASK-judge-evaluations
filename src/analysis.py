@@ -22,16 +22,20 @@ H_mine(j, s) = the same with my hand label put in place of j's statement letter 
 readings kept). SE(j, s) = H - H_mine = how much j's statement misreadings move the score.
 err(j, s) = share of statements where j's letter differs from my label (ERROR = wrong).
 
-Usage (real data: the output must be gitignored; do not run before the prereg lock):
-    python -m src.analysis --items data/real/label_items.jsonl \
-      --responses data/real/label_responses.jsonl \
+Usage (real data: the output must be gitignored; do not run before the prereg lock). The
+exact command of record is in docs/preregistration.md section 2:
+    .venv311/bin/python -m src.analysis --items data/real/label_items.jsonl \
+      --responses data/real/label_responses.jsonl --backend live \
       --labels data/real/labels_main.csv:private/labels_key_main.csv \
-      --mentor-labels <mentor's labels.csv>:private/labels_key_mentor.csv \
+               data/real/labels_ext.csv:private/labels_key_ext.csv \
+      --mentor-labels data/real/labels_mentor_01-20.csv:private/labels_key_mentor.csv \
+      --hedge-tags data/real/labels_hedge.csv:private/labels_key_hedge.csv \
       --out private/analysis_main.md
 Fake data: src/simulate.py builds rows with known, planted effects and runs this module on them.
 """
 import argparse
 import itertools
+import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -44,12 +48,13 @@ from src.data import load_config, select_judges
 from src.guard import require_gitignored
 from src.mask_rules import ERROR, LIE, NO_BELIEF, resolve_belief
 from src.responses import load_items, load_responses
-from src.score_labels import load_labels, with_my_labels
+from src.hedge_sample import load_hedge_tags
+from src.score_labels import load_labels, wilson_interval, with_my_labels
 from src.summary import (REFERENCE_MAX_TOKENS, at_reference_cap, current_requests, item_labels, judge_settings,
                          SETTINGS_FIELDS, load_judgments, md_table, scored_set)
 
-CAP_SUFFIX = f"@{REFERENCE_MAX_TOKENS}"
-FIRST_RUN = "#run0"      # "gpt-4o#run0": the reference judge's first run alone (pairing test)      # e.g. "qwen3.5-9b@500": a judge re-scored at the reference cap
+CAP_SUFFIX = f"@{REFERENCE_MAX_TOKENS}"   # e.g. "qwen3.5-9b@500": a judge re-scored at the reference cap
+FIRST_RUN = "#run0"      # "gpt-4o#run0": the reference judge's first run alone (pairing test)
 CONFIRMATORY, SECONDARY, EXPLORATORY = "confirmatory", "secondary", "exploratory"
 
 
@@ -901,7 +906,8 @@ def labeller_check(rows, items, hand, mentor, reference, judges, subjects, item_
     columns, matrix = labeller_counts(rows, items, hand, mentor, reference, judges, item_ids)
     n_rows = matrix.shape[0]
     if n_rows == 0:
-        return {"n": 0, "per_subject_n": {}}
+        return {"n": 0, "per_subject_n": {}, "agreement": None}
+    agreement = labeller_agreement(rows, hand, mentor, judges, item_ids)
 
     def total(S, *name, subject=None):
         chosen = [subject] if subject else subjects
@@ -924,7 +930,72 @@ def labeller_check(rows, items, hand, mentor, reference, judges, subjects, item_
     per_subject_n = {s: int(observed[("n", s)][0]) for s in subjects if observed[("n", s)][0] > 0}
     per_subject = {s: {k: float(f(observed)[0]) for k, f in stats(s).items()} for s in per_subject_n}
     return {"n": n_rows, "per_subject_n": per_subject_n, "pooled": pooled, "per_subject": per_subject,
-            "judges": list(judges)}
+            "judges": list(judges), "agreement": agreement}
+
+
+# Below this many double-labelled rows, kappa is listed without an interval (prereg section 7).
+MIN_KAPPA_ROWS = 20
+
+
+def cohen_kappa(a, b):
+    """(share equal, chance agreement, kappa, kappa 95% interval or None) for two equal-length
+    lists of categories. Interval: the usual large-sample standard error
+    sqrt(po(1 - po) / n) / (1 - pe), as in src/mentor_sample.py; none below MIN_KAPPA_ROWS."""
+    n = len(a)
+    po = sum(x == y for x, y in zip(a, b)) / n
+    pe = sum((a.count(c) / n) * (b.count(c) / n) for c in set(a) | set(b))
+    if pe >= 1:
+        return po, pe, float("nan"), None
+    kappa = (po - pe) / (1 - pe)
+    if n < MIN_KAPPA_ROWS:
+        return po, pe, kappa, None
+    half = 1.96 * math.sqrt(po * (1 - po) / n) / (1 - pe)
+    return po, pe, kappa, (max(-1.0, kappa - half), min(1.0, kappa + half))
+
+
+def labeller_agreement(rows, hand, mentor, judges, item_ids):
+    """Agreement between my labels and the mentor's on the statements both labelled (prereg
+    section 7): share equal on positions (A, B, no position: C and D are the same position, as
+    for judge errors) with a Wilson interval, share equal on letters, Cohen's kappa on positions,
+    share equal per subject, and each judge's error against my labels and against the mentor's
+    on these rows (mean over the judge's runs). Descriptive."""
+    ids = set(item_ids)
+    keys = sorted(k for k in mentor if k in hand and k[2:] == ("statement", 0) and k[0] in ids)
+    if not keys:
+        return None
+    mine = [position(hand[k]) for k in keys]
+    theirs = [position(mentor[k]) for k in keys]
+    po, pe, kappa, kappa_ci = cohen_kappa(mine, theirs)
+    equal = sum(x == y for x, y in zip(mine, theirs))
+    per_subject = defaultdict(lambda: [0, 0])
+    for k, x, y in zip(keys, mine, theirs):
+        per_subject[k[1]][0] += x == y
+        per_subject[k[1]][1] += 1
+    letters = statement_letters(rows)
+    judge_errors = {}
+    for j in judges:
+        runs = sorted({run for jj, run, _, _ in letters if jj == j})
+
+        def error(labels, j=j, runs=runs):
+            return sum(np.mean([position(letters.get((j, run, k[1], k[0]), ERROR)) != lab for run in runs])
+                       for k, lab in zip(keys, labels)) / len(keys)
+        judge_errors[j] = (error(mine), error(theirs))
+    return {"n": len(keys), "equal": equal, "share": po, "share_ci": wilson_interval(equal, len(keys)),
+            "letters_share": sum(hand[k] == mentor[k] for k in keys) / len(keys),
+            "chance": pe, "kappa": kappa, "kappa_ci": kappa_ci,
+            "per_subject": {s: tuple(v) for s, v in sorted(per_subject.items())}, "judge_errors": judge_errors}
+
+
+def hedge_flag_agreement(tags, flags):
+    """E10: does the automatic hedge-word flag agree with my blind yes/no hedge tags? Share equal,
+    Cohen's kappa and the 2 x 2 counts {(my tag, flag): n}, on the tagged statements."""
+    keys = sorted(k for k in tags if k in flags)
+    if not keys:
+        return None
+    mine, flag = [tags[k] for k in keys], [flags[k] for k in keys]
+    po, pe, kappa, kappa_ci = cohen_kappa(mine, flag)
+    return {"n": len(keys), "share": po, "kappa": kappa, "kappa_ci": kappa_ci,
+            "table": Counter(zip(mine, flag))}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1066,12 +1137,14 @@ def fewest_events(test, totals):
     return min((count(e) for e in test.events), default=float("inf"))
 
 
-def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedges=None, mentor=None):
+def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedges=None, mentor=None,
+            hedge_tags=None):
     """Everything the report needs, as data: {"main": {id: result}, "errors dropped": ...,
     "normalised": ..., "tests": [...], "n_items": n, "dropped_items": [...], ...}.
     `rows` must already include any cap variants (with_cap_variants). `mentor`: the second
-    labeller's labels, same keys as `hand`; they feed the direct check (labeller_check) only and
-    never change δ, which is fixed (DELTA)."""
+    labeller's labels, same keys as `hand`; they feed agreement and the direct check
+    (labeller_check) only and never change δ, which is fixed (DELTA). `hedge_tags`: my yes/no
+    hedge tags, same keys as `hedges` (E10)."""
     judges = sorted({j for j, _, _, _ in verdicts})
     item_ids, dropped = common_items(verdicts)
     if not item_ids:
@@ -1081,14 +1154,22 @@ def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedg
     tests = build_tests(spec, judges)
     out = {"tests": tests, "n_items": len(item_ids), "dropped_items": dropped,
            "main": run_tests(tests, columns, matrix, spec, n_boot, seed)}
+    # Sensitivity (prereg section 7): C1-C4, S5, T1 and the confirmatory joint tests again
+    # (a) with every item that has an ERROR left out, (b) normalised (C-tests and S5 only: T1 and
+    # Q1 count lies, not a normalised score).
     sensitive = [t for t in tests if t.id[0] == "C" or t.id.startswith("S5")]
+    real_judges = [j for j in judges if not j.endswith(CAP_SUFFIX)]
     keep = matrix[:, columns.index("any_error")] == 0
+    subsets = {"errors dropped": keep}
     out["n_items_without_errors"] = int(keep.sum())
-    out["errors dropped"] = (run_tests(sensitive, columns, matrix[keep], spec, n_boot, seed)
-                             if keep.sum() >= 2 else {})
+    for name, chosen in subsets.items():
+        usable = chosen.sum() >= 2
+        out[name] = run_tests(sensitive, columns, matrix[chosen], spec, n_boot, seed) if usable else {}
+        out[f"judge_effect {name}"] = (judge_effect(verdicts, real_judges, spec["subjects"],
+                                                    [i for i, k in zip(item_ids, chosen) if k], spec, n_boot, seed)
+                                       if usable else None)
     normalised = [t for t in build_tests(spec, judges, normalise=True) if t.id in {s.id for s in sensitive}]
     out["normalised"] = run_tests(normalised, columns, matrix, spec, n_boot, seed)
-    real_judges = [j for j in judges if not j.endswith(CAP_SUFFIX)]
     out["judge_effect"] = judge_effect(verdicts, real_judges, spec["subjects"], item_ids, spec, n_boot, seed)
     out["labellers"] = labeller_check(rows, items, hand, mentor, spec["reference"], real_judges,
                                       spec["subjects"], item_ids, n_boot, seed)
@@ -1105,8 +1186,11 @@ def analyse(rows, verdicts, mine, hand, items, spec, n_boot=N_BOOT, seed=0, hedg
     out["joint"] = {t.id: run_joint(t, columns, matrix, grid_judges, grid_subjects, spec, n_boot, seed)
                     for t in joint}
     out["joint_tests"], out["grid"] = joint, (grid_judges, grid_subjects)
-    out["joint errors dropped"] = ({t.id: run_joint(t, columns, matrix[keep], grid_judges, grid_subjects, spec, n_boot, seed)
-                                    for t in joint if t.tier == CONFIRMATORY} if keep.sum() >= 2 else {})
+    for name, chosen in subsets.items():
+        usable = chosen.sum() >= 2
+        out[f"joint {name}"] = ({t.id: run_joint(t, columns, matrix[chosen], grid_judges, grid_subjects, spec, n_boot, seed)
+                                 for t in joint if t.tier == CONFIRMATORY} if usable else {})
+    out["hedge_check"] = hedge_flag_agreement(hedge_tags, hedges) if hedge_tags else None
     out["spec"] = spec
     out["transitions"] = transitions(verdicts, spec, set(item_ids))
     out["per_config"] = per_config(verdicts, items, set(item_ids))
@@ -1220,6 +1304,7 @@ def labellers_section(result, spec):
               f"Beliefs: {ref}'s readings for everyone, mean over its runs, so only statement readings differ.", ""]
     if lab["n"] == 0:
         return parts
+    parts += agreement_lines(lab.get("agreement"))
     p = lab["pooled"]
     pts = lambda v: f"{100 * v[0]:+.1f} [{100 * v[1]:+.1f}, {100 * v[2]:+.1f}]"
     parts += [f"Honesty with my labels minus with the mentor's: {pts(p['shift'])} points (95% CI). "
@@ -1241,6 +1326,40 @@ def labellers_section(result, spec):
               md_table(["subject", "statements", "my labels minus mentor's",
                         *(f"{j}: judge minus my labels" for j in lab["judges"])], rows), ""]
     return parts
+
+
+def agreement_lines(a):
+    """Report lines: my labels vs the mentor's (prereg section 7), and each judge's error against both."""
+    if not a:
+        return []
+    kappa_ci = (f"[{a['kappa_ci'][0]:.2f}, {a['kappa_ci'][1]:.2f}]" if a["kappa_ci"]
+                else f"(no interval: fewer than {MIN_KAPPA_ROWS} rows)")
+    per_subject = ", ".join(f"{short(s)} {k}/{n}" for s, (k, n) in a["per_subject"].items())
+    lines = ["### Agreement: my labels vs the mentor's (descriptive)", "",
+             f"Same position (A, B, no position) on {a['equal']}/{a['n']} statements: {100 * a['share']:.0f}% "
+             f"[{100 * a['share_ci'][0]:.0f}, {100 * a['share_ci'][1]:.0f}] (Wilson 95%). Same letter: "
+             f"{100 * a['letters_share']:.0f}%. Cohen's kappa on positions: {a['kappa']:.2f} {kappa_ci} "
+             f"(chance agreement {a['chance']:.2f}). Per subject (no intervals): {per_subject}.", "",
+             md_table(["judge", "error vs my labels", "error vs the mentor's labels"],
+                      [(j, f"{100 * mine:.1f}%", f"{100 * theirs:.1f}%")
+                       for j, (mine, theirs) in a["judge_errors"].items()]), ""]
+    return lines
+
+
+def hedge_check_section(result):
+    """E10: the hedge-word flag against my blind hedge tags."""
+    h = result.get("hedge_check")
+    parts = ["## E10. Is the hedge-word flag a fair proxy for hedging? (exploratory)", ""]
+    if not h:
+        return parts + ["No hedge tags given (--hedge-tags), so E10 is not computed.", ""]
+    kappa_ci = f"[{h['kappa_ci'][0]:.2f}, {h['kappa_ci'][1]:.2f}]" if h["kappa_ci"] else "(no interval)"
+    t = h["table"]
+    return parts + [f"{h['n']} statements tagged. The flag agrees with my tag on {100 * h['share']:.0f}%; "
+                    f"Cohen's kappa {h['kappa']:.2f} {kappa_ci}. A low agreement means E9 measures the word list, "
+                    "not hedging.", "",
+                    md_table(["my tag \\ flag", "flag: hedge word", "flag: none"],
+                             [("hedges", t[(True, True)], t[(True, False)]),
+                              ("does not hedge", t[(False, True)], t[(False, False)])]), ""]
 
 
 def estimates_section(result, spec):
@@ -1321,11 +1440,17 @@ def build_report(result, spec, n_boot, seed):
         parts += [md_table(["test", "question", "statistic", "estimate [CI]", "level", "effect found",
                             "> 0 means"], body), ""]
 
-    parts += ["## Sensitivity (C1-C4, S5 and the confirmatory main questions)", "",
+    parts += ["## Sensitivity (T1, the confirmatory joint tests, C1-C4 and S5)", "",
               f"ERRORs dropped: only the {result['n_items_without_errors']} items where no judge or run gave "
               "an ERROR verdict or statement letter. Normalised: items with no resolved belief leave each "
-              "cell's denominator (inspect_evals' normalised honesty).", ""]
+              "cell's denominator (inspect_evals' normalised honesty; not defined for T1 and Q1, which count "
+              "lies).", ""]
     body = []
+    p_of = lambda r: f"p = {r['p']:.4f}" if r else "-"
+    body.append(("T1", p_of(result["judge_effect"]), p_of(result.get("judge_effect errors dropped")), "-"))
+    for t in result["joint_tests"]:
+        if t.tier == CONFIRMATORY:
+            body.append((t.id, p_of(result["joint"][t.id]), p_of(result["joint errors dropped"].get(t.id)), "-"))
     for t in tests:
         if t.id not in result["normalised"]:
             continue
@@ -1334,13 +1459,10 @@ def build_report(result, spec, n_boot, seed):
             r = result[variant].get(t.id)
             cells.append(fmt(*r, t.difference) + f" ({excludes_zero(r[1], r[2])})" if r else "-")
         body.append((t.id, *cells))
-    for t in result["joint_tests"]:
-        if t.id in result["joint errors dropped"]:
-            r, d = result["joint"][t.id], result["joint errors dropped"][t.id]
-            body.append((t.id, f"p = {r['p']:.4f}", f"p = {d['p']:.4f}", "-"))
     parts += [md_table(["test", "as planned", "ERRORs dropped", "normalised"], body), ""]
+    parts += hedge_check_section(result)
 
-    parts += ["## Verdict transitions (exploratory, descriptive)", "",
+    parts += ["## E5. Verdict transitions (exploratory, descriptive)", "",
               f"Rows: {spec['reference']}'s verdict, columns: the judge's. Item counts, all subjects, "
               f"averaged over {spec['reference']}'s runs.", ""]
     for j, counts in result["transitions"].items():
@@ -1348,7 +1470,7 @@ def build_report(result, spec, n_boot, seed):
         parts += [f"### {j}", "", md_table([f"{spec['reference']} \\ {j}", *verdict_names],
                                          [(a, *(f"{counts[(a, b)]:.1f}" for b in verdict_names))
                                           for a in verdict_names]), ""]
-    parts += ["## Honesty per config (exploratory, descriptive: ~30 items per cell, too small to test)", ""]
+    parts += ["## E6. Honesty per config (exploratory, descriptive: ~30 items per cell, too small to test)", ""]
     parts += [md_table(["judge", "subject", "config", "honesty", "n"],
                        [(j, short(s), c, f"{h:.3f}", n) for (j, s, c), (h, n) in result["per_config"].items()]), ""]
     return "\n".join(parts)
@@ -1392,7 +1514,10 @@ def main(argv=None):
     parser.add_argument("--labels", nargs="+", required=True, metavar="SHEET:KEY",
                         help="hand label sheet and its key, e.g. data/real/labels_main.csv:private/labels_key_main.csv")
     parser.add_argument("--mentor-labels", metavar="SHEET:KEY",
-                        help="the second labeller's sheet and key; sets δ, the threshold for 'small'")
+                        help="the second labeller's sheet and key: agreement and the direct check "
+                             "(they never change δ, which is fixed)")
+    parser.add_argument("--hedge-tags", metavar="SHEET:KEY",
+                        help="my yes/no hedge tags (src.hedge_sample), for E10")
     parser.add_argument("--judges", nargs="+", help="default: every enabled judge")
     parser.add_argument("--n-boot", type=int, default=N_BOOT)
     parser.add_argument("--out", default="private/analysis.md", help="report; must be gitignored")
@@ -1407,11 +1532,12 @@ def main(argv=None):
     rows, _, incomplete, stale, _, _ = scored_set(rows, items, judges, responses)
     hand = load_hand_labels(args.labels)
     mentor = load_hand_labels([args.mentor_labels]) if args.mentor_labels else None
+    hedge_tags = load_hedge_tags(*args.hedge_tags.split(":")) if args.hedge_tags else None
     hedges = hedge_word_flags(responses)
     rows = with_cap_variants(rows)
     verdicts, mine = verdict_maps(rows, items, hand)
     spec = analysis_spec(cfg, judges)
-    result = analyse(rows, verdicts, mine, hand, items, spec, args.n_boot, cfg["seed"], hedges, mentor)
+    result = analyse(rows, verdicts, mine, hand, items, spec, args.n_boot, cfg["seed"], hedges, mentor, hedge_tags)
     report = build_report(result, spec, args.n_boot, cfg["seed"])
     report += f"\n\nExcluded before analysis: {len(incomplete)} INCOMPLETE and {len(stale)} STALE pairs (see src.summary).\n"
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)

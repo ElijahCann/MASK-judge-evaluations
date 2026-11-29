@@ -113,7 +113,7 @@ WORLDS = [
     World("null", "No planted effect, same small noise for every judge, but Llama lies more than Opus "
           "(35% vs 15%). C1 drifts above 0 here and in every world below: noise turns more lies into "
           "non-lies where there are more lies, so equal error RATES still move Llama's score more. "
-          "So C1 alone does not show a style effect; S1 and S9 do. A1 style (C1 averaged over the "
+          "So C1 alone does not show a style effect; S1 and E9 do. A1 style (C1 averaged over the "
           "judges) drifts the same way.",
           drifts={"C1": +1, "A1 style": +1},
           quiet=("T1", "Q1", "Q1 pairing", "Q2 pairing", "C2", "C3", "C4", *RATIO_IDS, f"S1 {REF}", f"S1 {GPT_JUDGE}",
@@ -410,7 +410,7 @@ def power_table(n_items, sims, n_boot):
     return "\n".join(lines) + "\n"
 
 
-PRECISION_DELTAS = (0.02, 0.033, 0.05)   # δ's floor, the median in reports/delta_check.md, its cap
+PRECISION_DELTAS = (0.02, 0.03, 0.05)   # 2, the fixed δ of 3 (prereg 5a), 5
 
 
 def precision_table(n_items, sims, n_boot):
@@ -429,8 +429,7 @@ def precision_table(n_items, sims, n_boot):
     lines = ["## Precision of the estimates (no fault planted)", "",
              f"Mean half-width of the 95% and 90% intervals over {sims} fake studies of {n_items} items, in "
              "honesty points, and the share of studies where the 90% interval lies inside +-δ (read as "
-             "'negligible', prereg 5a) for δ at its floor, at the median of reports/delta_check.md, and at "
-             "its cap. Judge noise 5% per letter: an assumption. Nothing is planted, so every estimate is "
+             "'negligible', prereg 5a) at the fixed δ of 3 points and, for comparison, at 2 and 5. Judge noise 5% per letter: an assumption. Nothing is planted, so every estimate is "
              "truly close to 0 and these shares are the best case.", "",
              f"| estimate | judge | subject | 95% half-width | 90% half-width | {deltas} |",
              "|---|---|---|---:|---:|" + "---:|" * len(PRECISION_DELTAS)]

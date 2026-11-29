@@ -362,3 +362,18 @@ Dry backend only; no live calls. Tests in `.venv311`: 341 pass.
 - **`src/providers.py`**: each retry is logged; a reply must be complete within 180 s
   (OpenRouter's keep-alive blanks could otherwise hang a call for ever), past that it is retried.
 
+
+# Pre-lock prereg review: promised outputs now computed (2026-11-29)
+
+Before the lock; fake data only, nothing run on `data/real/` results. Tests in `.venv311`: 405 pass.
+
+- **`src/analysis.py`**: sensitivity now covers T1 (ERRORs dropped).
+  Mentor agreement (`labeller_agreement`: positions, Wilson interval, letters, Cohen's kappa
+  with the large-sample interval from 20 rows on, per subject, each judge's error against both
+  labellers). E10 (`hedge_flag_agreement`, `--hedge-tags`). E5/E6 headings carry their ids.
+  `--mentor-labels` help no longer says it sets δ; a garbled comment fixed.
+- **`src/hedge_sample.py`** (new): the blind E10 sheet, 10 statements per subject, seeded.
+- **`src/simulate.py`**: the precision table reads δ at 2, 3 (the fixed δ) and 5, not at the
+  old floor/median/cap; "S9" in the null-world note was a stale id for E9.
+- **`config.yaml`**: the reasoning-off check for Qwen is done
+  (reasoning_tokens 0 or null on every live row).

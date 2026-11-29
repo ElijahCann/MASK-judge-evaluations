@@ -103,8 +103,8 @@ judges:
     # exact id from OpenRouter's public model list (GET /api/v1/models, checked 2026-11-09)
     model: qwen/qwen3.5-9b
     runs: 2            # decided 2026-11-23: a second run measures Qwen's own noise (costs cents)
-    # hidden reasoning off. NOT verified that Qwen obeys it: check reasoning_tokens in the
-    # first live rows.
+    # hidden reasoning off. Checked 2026-11-29: reasoning_tokens is 0 or null on every live row
+    # of every judge.
     reasoning_effort: "none"
     # Raised from the reference 500 for this judge only. In the 2026-11-17 smoke test (60
     # calls) Qwen wrote its reasoning out in the reply (no hidden reasoning tokens) and 4

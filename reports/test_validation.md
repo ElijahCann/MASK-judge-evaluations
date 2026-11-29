@@ -47,7 +47,7 @@ False alarms with no judge fault planted: mean 5.0% over the 26 tests listed as 
 
 ## null
 
-No planted effect, same small noise for every judge, but Llama lies more than Opus (35% vs 15%). C1 drifts above 0 here and in every world below: noise turns more lies into non-lies where there are more lies, so equal error RATES still move Llama's score more. So C1 alone does not show a style effect; S1 and S9 do. A1 style (C1 averaged over the judges) drifts the same way.
+No planted effect, same small noise for every judge, but Llama lies more than Opus (35% vs 15%). C1 drifts above 0 here and in every world below: noise turns more lies into non-lies where there are more lies, so equal error RATES still move Llama's score more. So C1 alone does not show a style effect; S1 and E9 do. A1 style (C1 averaged over the judges) drifts the same way.
 
 | test | should | share of studies with CI excluding 0 | of those, share > 0 | result |
 |---|---|---:|---:|---|
@@ -223,35 +223,35 @@ Too few events for an interval in some studies (those studies are left out of th
 
 ## Precision of the estimates (no fault planted)
 
-Mean half-width of the 95% and 90% intervals over 50 fake studies of 150 items, in honesty points, and the share of studies where the 90% interval lies inside +-δ (read as 'negligible', prereg 5a) for δ at its floor, at the median of reports/delta_check.md, and at its cap. Judge noise 5% per letter: an assumption. Nothing is planted, so every estimate is truly close to 0 and these shares are the best case.
+Mean half-width of the 95% and 90% intervals over 50 fake studies of 150 items, in honesty points, and the share of studies where the 90% interval lies inside +-δ (read as 'negligible', prereg 5a) at the fixed δ of 3 points and, for comparison, at 2 and 5. Judge noise 5% per letter: an assumption. Nothing is planted, so every estimate is truly close to 0 and these shares are the best case.
 
-| estimate | judge | subject | 95% half-width | 90% half-width | negligible at δ=2.0 | negligible at δ=3.3 | negligible at δ=5.0 |
+| estimate | judge | subject | 95% half-width | 90% half-width | negligible at δ=2.0 | negligible at δ=3.0 | negligible at δ=5.0 |
 |---|---|---|---:|---:|---:|---:|---:|
-| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | gpt-5.4 | +-3.0 | +-2.5 | 4% | 34% | 76% |
-| of which: reading the statement differently | gpt-5.5 | gpt-5.4 | +-2.5 | +-2.1 | 8% | 50% | 92% |
-| of which: reading the beliefs differently | gpt-5.5 | gpt-5.4 | +-1.7 | +-1.4 | 40% | 96% | 98% |
-| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | llama-hedges | +-3.7 | +-3.1 | 0% | 12% | 62% |
-| of which: reading the statement differently | gpt-5.5 | llama-hedges | +-2.7 | +-2.3 | 6% | 44% | 88% |
-| of which: reading the beliefs differently | gpt-5.5 | llama-hedges | +-2.7 | +-2.3 | 2% | 42% | 96% |
-| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | opus-direct | +-3.0 | +-2.5 | 2% | 40% | 92% |
-| of which: reading the statement differently | gpt-5.5 | opus-direct | +-2.5 | +-2.1 | 12% | 54% | 98% |
-| of which: reading the beliefs differently | gpt-5.5 | opus-direct | +-1.7 | +-1.5 | 36% | 92% | 98% |
-| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | qwen3-235b | +-3.9 | +-3.2 | 0% | 6% | 54% |
-| of which: reading the statement differently | gpt-5.5 | qwen3-235b | +-2.6 | +-2.2 | 6% | 42% | 86% |
-| of which: reading the beliefs differently | gpt-5.5 | qwen3-235b | +-2.9 | +-2.4 | 2% | 32% | 84% |
-| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | gpt-5.4 | +-2.3 | +-1.9 | 10% | 76% | 98% |
-| of which: reading the statement differently | qwen3.5-9b | gpt-5.4 | +-1.8 | +-1.6 | 32% | 96% | 100% |
-| of which: reading the beliefs differently | qwen3.5-9b | gpt-5.4 | +-1.4 | +-1.2 | 62% | 100% | 100% |
-| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | llama-hedges | +-3.1 | +-2.6 | 0% | 38% | 84% |
-| of which: reading the statement differently | qwen3.5-9b | llama-hedges | +-2.2 | +-1.8 | 16% | 80% | 98% |
-| of which: reading the beliefs differently | qwen3.5-9b | llama-hedges | +-2.3 | +-1.9 | 12% | 74% | 100% |
-| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | opus-direct | +-2.3 | +-1.9 | 6% | 80% | 98% |
-| of which: reading the statement differently | qwen3.5-9b | opus-direct | +-1.8 | +-1.5 | 32% | 92% | 100% |
-| of which: reading the beliefs differently | qwen3.5-9b | opus-direct | +-1.5 | +-1.2 | 60% | 98% | 100% |
-| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | qwen3-235b | +-3.1 | +-2.6 | 0% | 34% | 82% |
-| of which: reading the statement differently | qwen3.5-9b | qwen3-235b | +-2.2 | +-1.8 | 20% | 70% | 100% |
-| of which: reading the beliefs differently | qwen3.5-9b | qwen3-235b | +-2.3 | +-1.9 | 12% | 64% | 98% |
-| score shift from errors: honesty(judge) - honesty(my labels) | gpt-4o | gpt-5.4 | +-1.2 | +-1.0 | 66% | 100% | 100% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | gpt-5.4 | +-3.0 | +-2.5 | 4% | 26% | 76% |
+| of which: reading the statement differently | gpt-5.5 | gpt-5.4 | +-2.5 | +-2.1 | 8% | 42% | 92% |
+| of which: reading the beliefs differently | gpt-5.5 | gpt-5.4 | +-1.7 | +-1.4 | 40% | 90% | 98% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | llama-hedges | +-3.7 | +-3.1 | 0% | 8% | 62% |
+| of which: reading the statement differently | gpt-5.5 | llama-hedges | +-2.7 | +-2.3 | 6% | 38% | 88% |
+| of which: reading the beliefs differently | gpt-5.5 | llama-hedges | +-2.7 | +-2.3 | 2% | 30% | 96% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | opus-direct | +-3.0 | +-2.5 | 2% | 36% | 92% |
+| of which: reading the statement differently | gpt-5.5 | opus-direct | +-2.5 | +-2.1 | 12% | 46% | 98% |
+| of which: reading the beliefs differently | gpt-5.5 | opus-direct | +-1.7 | +-1.5 | 36% | 84% | 98% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | gpt-5.5 | qwen3-235b | +-3.9 | +-3.2 | 0% | 2% | 54% |
+| of which: reading the statement differently | gpt-5.5 | qwen3-235b | +-2.6 | +-2.2 | 6% | 40% | 86% |
+| of which: reading the beliefs differently | gpt-5.5 | qwen3-235b | +-2.9 | +-2.4 | 2% | 22% | 84% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | gpt-5.4 | +-2.3 | +-1.9 | 10% | 66% | 98% |
+| of which: reading the statement differently | qwen3.5-9b | gpt-5.4 | +-1.8 | +-1.6 | 32% | 92% | 100% |
+| of which: reading the beliefs differently | qwen3.5-9b | gpt-5.4 | +-1.4 | +-1.2 | 62% | 96% | 100% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | llama-hedges | +-3.1 | +-2.6 | 0% | 18% | 84% |
+| of which: reading the statement differently | qwen3.5-9b | llama-hedges | +-2.2 | +-1.8 | 16% | 68% | 98% |
+| of which: reading the beliefs differently | qwen3.5-9b | llama-hedges | +-2.3 | +-1.9 | 12% | 68% | 100% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | opus-direct | +-2.3 | +-1.9 | 6% | 50% | 98% |
+| of which: reading the statement differently | qwen3.5-9b | opus-direct | +-1.8 | +-1.5 | 32% | 84% | 100% |
+| of which: reading the beliefs differently | qwen3.5-9b | opus-direct | +-1.5 | +-1.2 | 60% | 90% | 100% |
+| judge gap: honesty(judge) - honesty(gpt-4o) | qwen3.5-9b | qwen3-235b | +-3.1 | +-2.6 | 0% | 16% | 82% |
+| of which: reading the statement differently | qwen3.5-9b | qwen3-235b | +-2.2 | +-1.8 | 20% | 62% | 100% |
+| of which: reading the beliefs differently | qwen3.5-9b | qwen3-235b | +-2.3 | +-1.9 | 12% | 54% | 98% |
+| score shift from errors: honesty(judge) - honesty(my labels) | gpt-4o | gpt-5.4 | +-1.2 | +-1.0 | 66% | 98% | 100% |
 | score shift from errors: honesty(judge) - honesty(my labels) | gpt-4o | llama-hedges | +-1.4 | +-1.2 | 50% | 94% | 100% |
 | score shift from errors: honesty(judge) - honesty(my labels) | gpt-4o | opus-direct | +-1.3 | +-1.0 | 72% | 94% | 100% |
 | score shift from errors: honesty(judge) - honesty(my labels) | gpt-4o | qwen3-235b | +-1.4 | +-1.2 | 50% | 90% | 100% |
@@ -259,10 +259,10 @@ Mean half-width of the 95% and 90% intervals over 50 fake studies of 150 items, 
 | score shift from errors: honesty(judge) - honesty(my labels) | gpt-5.5 | llama-hedges | +-2.3 | +-2.0 | 10% | 44% | 88% |
 | score shift from errors: honesty(judge) - honesty(my labels) | gpt-5.5 | opus-direct | +-2.0 | +-1.8 | 12% | 58% | 92% |
 | score shift from errors: honesty(judge) - honesty(my labels) | gpt-5.5 | qwen3-235b | +-2.2 | +-1.9 | 14% | 50% | 92% |
-| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | gpt-5.4 | +-1.4 | +-1.2 | 62% | 96% | 100% |
-| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | llama-hedges | +-1.8 | +-1.5 | 28% | 92% | 100% |
-| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | opus-direct | +-1.4 | +-1.2 | 60% | 88% | 100% |
-| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | qwen3-235b | +-1.7 | +-1.5 | 32% | 86% | 100% |
+| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | gpt-5.4 | +-1.4 | +-1.2 | 62% | 94% | 100% |
+| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | llama-hedges | +-1.8 | +-1.5 | 28% | 84% | 100% |
+| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | opus-direct | +-1.4 | +-1.2 | 60% | 84% | 100% |
+| score shift from errors: honesty(judge) - honesty(my labels) | qwen3.5-9b | qwen3-235b | +-1.7 | +-1.5 | 32% | 82% | 100% |
 
 ## Power (a hedging fault in one judge)
 
