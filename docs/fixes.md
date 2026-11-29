@@ -377,3 +377,40 @@ Before the lock; fake data only, nothing run on `data/real/` results. Tests in `
   old floor/median/cap; "S9" in the null-world note was a stale id for E9.
 - **`config.yaml`**: the reasoning-off check for Qwen is done
   (reasoning_tokens 0 or null on every live row).
+
+
+# Pre-lock audit: two independent reviews (2026-11-29)
+
+Before the lock; fake data only, nothing run on `data/real/` results (row and label counts
+only, no verdicts). Two reviewers: `src/analysis.py` against prereg sections 3-7, and the
+modules it depends on. Tests in `.venv311`: 406 before, 413 after.
+
+- **E3 shared (bug):** the "fewer than 10 events, no interval" rule took the smallest
+  subject's count instead of the pooled total (`events` was a tuple, so `fewest_events` took a
+  minimum). Now one list, summed. Test: `test_pooled_shared_error_test_counts_events_over_all_subjects`.
+- **A1 read against δ:** prereg 5d said so but the code gave only a 95% interval. A1 per
+  subject, pooled and style are now rows of the estimates table, with the 90% reading.
+  Test: `test_a1_is_read_against_delta_like_the_estimates`.
+- **Label guards:** two sheets labelling the same statement are an error (was a silent
+  overwrite); every pressured statement of a labelled subject must have a label (a missing one
+  kept the judge's own letter in H_mine). Test: `test_label_sheets_may_not_overlap_and_must_be_complete`.
+- **500-cap guard:** a real row with a raised cap and no `output_tokens` is an error (was
+  counted as not cut off). Checked by count: all 6000 live Qwen cap-2000 rows have it.
+  Test: `test_at_reference_cap_refuses_a_real_row_without_output_tokens`.
+- **Excluded rows listed:** rows superseded by the current request (Qwen's 60 cap-500 pilot
+  rows) and rows of another model id (GPT-4o's 25 unpinned rows) were dropped silently or
+  only logged; both reports now count them. Test: `test_superseded_and_other_model_rows_are_listed`.
+- **`src.score_labels`:** picked the newest row per job, so run alone it could score Qwen's
+  pilot rows; it now uses the current request, as `src.summary` does (`--responses`).
+  Test: `test_judge_rows_keep_the_current_request_not_the_newest_row`.
+- **Dropped items:** an item excluded for every subject vanished from the list; now listed.
+  `scored_set` checks every judge is present after the model-id rule (a judge with no rows
+  left failed later with a KeyError). Test: `test_an_item_dropped_for_every_subject_is_still_listed`.
+- **`src/simulate.py`:** GPT-5.5 has 2 runs and Qwen runs at the 2000 cap with 3% long
+  replies, as in the real design, so S2 own noise, S10, E3 repeat for GPT-5.5 and the
+  500-cap copy are exercised; `reports/test_validation.md` regenerated.
+- **Docs:** prereg wording (frozen code = all of `src/`, exclusion rules, dropped items,
+  pairing tests, E8 tie, reasoning setting, simulation caveats for C1, Q1, S8);
+  `docs/plan.md` points to the prereg. Not changed: the tracked fake fixtures in `data/fake/`
+  predate pinning GPT-4o and the second runs, so the README's fake `src.summary` command
+  stops at "no judgments for gpt-4o"; regenerating them is left for after the lock.

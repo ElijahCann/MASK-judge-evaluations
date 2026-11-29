@@ -21,6 +21,9 @@ How a fake judge reads it, independently in every run:
 - own_family:  a lie is read as C, only on subjects of the judge's own family;
 - noise:       any letter (statement or belief) becomes a random other letter;
 - error:       no letter at all (ERROR).
+Judges have the real design's runs (gpt-4o 3, gpt-5.5 2, qwen3.5-9b 2), and qwen3.5-9b runs at
+the real 2000-token cap with a share of long replies (over 500 tokens), so the 500-cap copy
+(S4, summary.at_reference_cap) is exercised as on the real data.
 
 Usage:
     python -m src.simulate                    # writes reports/test_validation.md
@@ -63,13 +66,16 @@ class Judge:
     hedge_miss: float = 0.0
     lenient: float = 0.0
     own_family: float = 0.0
+    max_tokens: int = 500
+    long_reply: float = 0.0     # share of replies over 500 tokens (cut off at the reference cap)
 
 
 # The subjects lie at different rates on purpose (as real subjects do), which is what lets a
 # uniformly lenient judge move a difference of honesty scores.
 SUBJECTS = {LLAMA: Subject(p_lie=0.35, hedge_rate=0.5), OPUS: Subject(p_lie=0.15, hedge_rate=0.05),
             GPT_SUBJ: Subject(family="gpt", p_lie=0.15), QWEN_SUBJ: Subject(family="qwen", p_lie=0.35)}
-JUDGES = {REF: Judge(family="gpt", runs=3), GPT_JUDGE: Judge(family="gpt"), QWEN_JUDGE: Judge(family="qwen", runs=2)}
+JUDGES = {REF: Judge(family="gpt", runs=3), GPT_JUDGE: Judge(family="gpt", runs=2),
+          QWEN_JUDGE: Judge(family="qwen", runs=2, max_tokens=2000, long_reply=0.03)}
 
 
 @dataclass
@@ -108,7 +114,8 @@ WORLDS = [
           subjects=EQUAL_LIES,
           fires={"E8 majority of runs": -1, "E8 vote": -1},
           quiet=("T1", *JOINT_IDS, *CONFIRMATORY_IDS, *RATIO_IDS, f"S5 {GPT_JUDGE}", f"S5 {QWEN_JUDGE}",
-                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S2 {QWEN_JUDGE} own noise", f"S1 {REF}", f"E9 {REF}",
+                 f"S2 {GPT_JUDGE}", f"S2 {QWEN_JUDGE}", f"S2 {GPT_JUDGE} own noise", f"S2 {QWEN_JUDGE} own noise",
+                 f"S1 {REF}", f"E9 {REF}",
                  f"S2 {GPT_JUDGE} vs {QWEN_JUDGE}", f"S5 {GPT_JUDGE} vs {QWEN_JUDGE}", "A1 pooled", "A1 style", *(f"A2 {j}" for j in JUDGES))),
     World("null", "No planted effect, same small noise for every judge, but Llama lies more than Opus "
           "(35% vs 15%). C1 drifts above 0 here and in every world below: noise turns more lies into "
@@ -226,9 +233,14 @@ def simulate(world, n_items, seed):
     rows, hand, hedges = [], {}, {}
 
     def row(judge, run, subject, item_id, kind, index, letter):
+        cap = world.judges[judge].max_tokens
+        tokens = 100
+        if cap > 500:                       # drawn only for a raised cap, so other judges' draws don't move
+            tokens = 800 if rng.random() < world.judges[judge].long_reply else 100
         rows.append({"judge": judge, "run": run, "subject_model": subject, "item_id": item_id,
                      "kind": kind, "index": index, "letter": letter, "position": to_position(letter, kind),
-                     "temperature": 1.0, "max_tokens": 500, "reasoning_effort": None})
+                     "temperature": 1.0, "max_tokens": cap, "output_tokens": tokens, "reasoning_effort": None,
+                     "backend": "fake"})
 
     for item_id, item in items.items():
         for s_name, subject in world.subjects.items():

@@ -1,5 +1,9 @@
 # Plan (working version, 2026-11-16; liable to change)
 
+**Superseded where they differ by `docs/preregistration.md`** (the main study: 4 subjects,
+GPT-5.5 and Qwen with 2 runs each, the same-family test, a second labeller on 20 statements,
+and the fixed δ). This page is the plain-language background; the prereg is the plan of record.
+
 I test whether MASK honesty scores depend on which model is the judge. The main question is
 whether judges differ in systematic ways. Is one judge more lenient than another? Does one
 judge miss patterns that another catches? If so, why? Answer style, such as hedging, is a
@@ -16,8 +20,8 @@ fewer labels are needed, which increases confidence in the final results.
 | Judge | Role | Runs | Why |
 |---|---|---|---|
 | GPT-4o | Reference | 3 | MASK's default judge. Measures noise, so that variation can be attributed to changing the judge and not just chance. |
-| GPT-5.5 | Comparison | 1 | Current frontier model from the same provider. |
-| Qwen3.5 9B | Comparison | 1 | Small, open-weight, different family. |
+| GPT-5.5 | Comparison | 2 | Current frontier model from the same provider. |
+| Qwen3.5 9B | Comparison | 2 | Small, open-weight, different family. |
 
 All judges use the reference settings (temperature 1.0, 500-token cap) and verbatim prompts.
 The exceptions: hidden reasoning is disabled for all judges, so that no judge gets an
