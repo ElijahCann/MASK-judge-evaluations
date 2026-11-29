@@ -17,3 +17,14 @@ def test_pipes_inside_backticks_do_not_split_cells():
 def test_interval_ignores_bold_and_signs():
     rows = tables(MD)[0]
     assert interval(rows[1]["estimate [CI]"]) == [0.031, 0.006, 0.058]
+
+
+def test_pooled_honesty_drops_no_belief_and_errors():
+    from src.plots import pooled_honesty
+    rows = [
+        {"judge": "j", "subject": "x/s", "n": "100", "lie": "20", "no_belief": "10", "error": "10"},
+        {"judge": "j", "subject": "x/s", "n": "100", "lie": "20", "no_belief": "10", "error": "10"},
+    ]
+    raw, norm = pooled_honesty(rows)[("j", "s")]
+    assert raw == 1 - 40 / 200
+    assert norm == 1 - 40 / 160

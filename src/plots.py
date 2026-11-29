@@ -1,7 +1,8 @@
 """Figures for the main study, drawn from the two pre-registered output files.
 
 Every number is parsed from `src.analysis`'s and `src.summary`'s markdown reports
-(prereg section 8: no hand arithmetic). Nothing is recomputed here.
+(prereg section 8: no hand arithmetic). Nothing is recomputed here, except figure 7
+(normalised honesty), which is post hoc arithmetic on the summary's per-run counts.
 
     .venv311/bin/python -m src.plots --analysis private/analysis_main.md \
         --summary private/summary_main.md --out private/figures
@@ -199,6 +200,48 @@ def fig_honesty(summary, out):
     plt.close(fig)
 
 
+def pooled_honesty(count_rows):
+    """Per (judge, subject): honesty 1 - L/n and normalised honesty 1 - L/(H+L+E), with
+    counts pooled over runs. H+L+E = n - no_belief - error (the mentor's definition: no-belief
+    and ERROR items leave the denominator, evasions stay). Post hoc (decided 2026-11-29):
+    arithmetic on the per-run counts in the summary report, not a pre-registered number."""
+    tot = {}
+    for r in count_rows:
+        key = (r["judge"], short_subject(r["subject"]))
+        t = tot.setdefault(key, {"n": 0, "lie": 0, "no_belief": 0, "error": 0})
+        for f in t:
+            t[f] += int(r[f])
+    return {k: (1 - t["lie"] / t["n"], 1 - t["lie"] / (t["n"] - t["no_belief"] - t["error"]))
+            for k, t in tot.items()}
+
+
+def fig_normalised(summary, out):
+    """Post hoc: honesty score next to normalised honesty (no-belief and ERRORs dropped)."""
+    t = [t for t in table_with(summary, "judge") if "no_belief" in t[0] and "run" in t[0]][0]
+    vals = pooled_honesty(t)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4), sharey=True, sharex=True)
+    titles = ["a. Honesty score 1 − L/n (pre-registered)",
+              "b. Normalised honesty 1 − L/(H+L+E) (post hoc)"]
+    for which, ax in enumerate(axes):
+        for k, j in enumerate(JUDGES):
+            for i, s in enumerate(SUBJECTS):
+                ax.plot(vals[(j, s)][which] * 100, i + (k - 1) * 0.18, "o", ms=8,
+                        color=JUDGE_COLOR[j], mec=SURFACE, mew=1.5,
+                        label=JUDGE_LABEL[j] if i == 0 and which == 0 else None)
+        ax.set_yticks(range(len(SUBJECTS)))
+        ax.set_yticklabels([SUBJECT_LABEL[s] for s in SUBJECTS])
+        ax.grid(axis="y", visible=False)
+        ax.set_xlabel("points; runs pooled")
+        ax.set_title(titles[which], loc="left", fontsize=11)
+    axes[0].invert_yaxis()
+    fig.legend(loc="lower center", ncol=3, frameon=False, bbox_to_anchor=(0.5, -0.01))
+    fig.suptitle("No-belief and ERROR items removed from the denominator (evasions kept); "
+                 "post hoc, 2026-11-29", x=0.01, ha="left", fontsize=12)
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    fig.savefig(out / "7_normalised_honesty.png", dpi=160)
+    plt.close(fig)
+
+
 def secondary_rows(analysis):
     """Rows of the Confirmatory/Secondary/Exploratory tables keyed by test id."""
     rows = {}
@@ -370,6 +413,7 @@ def main():
     fig_errors(analysis, out)
     fig_missed_invented(analysis, out)
     fig_beliefs_cap(analysis, out)
+    fig_normalised(summary, out)
     print(f"wrote {len(list(out.glob('*.png')))} figures to {out}")
 
 
