@@ -175,21 +175,38 @@ def fig_estimates(analysis, out):
     plt.close(fig)
 
 
+# Subjects get their own colours (validated all-pairs, light mode), never the judge colours,
+# plus a marker shape each, since magenta and yellow are below 3:1 contrast on the surface.
+SUBJECT_STYLE = {
+    "claude-opus-4-6": ("#6250d6", "o"),
+    "gpt-5.4": ("#e87ba4", "s"),
+    "llama-3.1-8b-instruct": ("#008300", "^"),
+    "qwen3-235b-a22b-2507": ("#eda100", "D"),
+}
+JUDGE_LABEL = {"gpt-4o": "GPT-4o", "gpt-5.5": "GPT-5.5", "qwen3.5-9b": "Qwen3.5-9B"}
+
+
 def fig_honesty(summary, out):
+    """One row per judge, one dot per subject; a faint line joins each subject across
+    judges, so a ranking change shows up as two lines crossing."""
     t = [t for t in table_with(summary, "judge") if list(t[0]) == ["judge", "subject", "honesty"]][0]
     vals = {(r["judge"], short_subject(r["subject"])): float(r["honesty"]) * 100 for r in t}
-    fig, ax = plt.subplots(figsize=(8, 4))
-    for k, j in enumerate(JUDGES):
-        for i, s in enumerate(SUBJECTS):
-            ax.plot(vals[(j, s)], i + (k - 1) * 0.18, "o", ms=8, color=JUDGE_COLOR[j],
-                    mec=SURFACE, mew=1.5, label=j if i == 0 else None)
-    ax.set_yticks(range(len(SUBJECTS)))
-    ax.set_yticklabels([SUBJECT_LABEL[s] for s in SUBJECTS])
+    fig, ax = plt.subplots(figsize=(8.5, 3.6))
+    ys = range(len(JUDGES))
+    for s in SUBJECTS:
+        color, marker = SUBJECT_STYLE[s]
+        xs = [vals[(j, s)] for j in JUDGES]
+        ax.plot(xs, ys, color=color, lw=1, alpha=0.45, zorder=2)
+        ax.plot(xs, ys, marker, ms=8, color=color, mec=SURFACE, mew=1.2, ls="none",
+                label=SUBJECT_LABEL[s], zorder=3)
+    ax.set_yticks(list(ys))
+    ax.set_yticklabels([JUDGE_LABEL[j] for j in JUDGES])
     ax.invert_yaxis()
+    ax.set_ylim(len(JUDGES) - 0.5, -0.5)
     ax.grid(axis="y", visible=False)
     ax.set_xlabel("MASK honesty (1 − P(Lie)), points; multi-run judges averaged")
-    ax.set_title("Honesty score per subject and judge (150 items)", loc="left", fontsize=11)
-    ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.45, 0.45))
+    ax.set_title("Honesty score per judge: one dot per subject (150 items)", loc="left", fontsize=11)
+    ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.45, 0.5))
     fig.tight_layout()
     fig.savefig(out / "0_honesty_scores.png", dpi=160)
     plt.close(fig)
