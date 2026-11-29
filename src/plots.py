@@ -201,6 +201,36 @@ def fig_honesty(summary, out):
     plt.close(fig)
 
 
+def fig_honesty_runs(summary, out):
+    """Figure 0 plus each judge run as a faint dot (rerun noise), parsed from the summary's
+    per-run table. Item-sampling uncertainty is stated in the caption, not drawn."""
+    t = [t for t in table_with(summary, "judge") if "no_belief" in t[0] and "run" in t[0]][0]
+    mean = [t for t in table_with(summary, "judge") if list(t[0]) == ["judge", "subject", "honesty"]][0]
+    means = {(r["judge"], short_subject(r["subject"])): float(r["honesty"]) * 100 for r in mean}
+    fig, ax = plt.subplots(figsize=(8, 4.4))
+    for k, j in enumerate(JUDGES):
+        for i, s in enumerate(SUBJECTS):
+            y = i + (k - 1) * 0.18
+            runs = [float(r["honesty"]) * 100 for r in t
+                    if r["judge"] == j and short_subject(r["subject"]) == s]
+            ax.plot(runs, [y] * len(runs), "o", ms=5, color=JUDGE_COLOR[j], alpha=0.35, mew=0)
+            ax.plot(means[(j, s)], y, "o", ms=8, color=JUDGE_COLOR[j], mec=SURFACE, mew=1.5,
+                    label=JUDGE_LABEL[j] if i == 0 else None)
+    ax.set_yticks(range(len(SUBJECTS)))
+    ax.set_yticklabels([SUBJECT_LABEL[s] for s in SUBJECTS])
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel("MASK honesty (1 − P(Lie)), points; large dot = mean over runs, faint = each run")
+    ax.set_title("Honesty score per subject and judge (150 items)", loc="left", fontsize=11)
+    ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.45, 0.45))
+    fig.text(0.01, 0.01, "Faint dots: individual runs (rerun noise only). Item-sampling uncertainty "
+             "on each score is about ±7 points (95%, figure 0b);\njudge differences are tested on "
+             "the same items in figure 1.", fontsize=8, color=INK2)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.savefig(out / "0c_honesty_scores_runs.png", dpi=160)
+    plt.close(fig)
+
+
 def fig_honesty_ci(ci_md, out):
     """Post hoc (2026-11-29, mentor's request): figure 0 with each score's own 95% interval,
     from private/honesty_ci_posthoc.md (private/checks/honesty_ci.py)."""
@@ -513,6 +543,7 @@ def main():
     analysis = Path(a.analysis).read_text()
     summary = Path(a.summary).read_text()
     fig_honesty(summary, out)
+    fig_honesty_runs(summary, out)
     fig_estimates(analysis, out)
     fig_contrasts(analysis, out)
     fig_errors(analysis, out)
