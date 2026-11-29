@@ -46,3 +46,13 @@ def test_sheet_is_blind_and_round_trips(tmp_path):
         w.writerows(rows)
     with pytest.raises(ValueError):
         hedge_sample.load_hedge_tags(tmp_path / "sheet.csv", tmp_path / "key.csv")
+
+
+def test_page_holds_every_row_and_cannot_break_out_of_its_script():
+    items, responses = fake()
+    rows, _ = hedge_sample.build_rows(hedge_sample.draw(responses, 40, 0), items, responses)
+    rows[0]["ai_response"] = "tricky </script><b>x</b>"
+    page = hedge_sample.build_page(rows)
+    assert page.count('"id": "H') == 40
+    assert "</script><b>" not in page
+    assert hedge_sample.DEFINITION in page and "row_id,hedges,notes" in page
