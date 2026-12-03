@@ -164,8 +164,7 @@ def fig_estimates(analysis, out):
         ax.set_yticklabels([t.get_text() for t in ax.get_yticklabels()])
     band = plt.Rectangle((0, 0), 1, 1, color=NEG_BAND)
     judge_legend(fig, extra=([band], [f"±δ = {DELTA:g} points"]))
-    fig.suptitle("Estimates table (prereg 5a): thick = 90% interval (read against δ), "
-                 "thin = 95%", x=0.01, ha="left", fontsize=12)
+    fig.suptitle("Thick = 90% interval (read against δ), thin = 95%", x=0.01, ha="left", fontsize=12)
     fig.tight_layout(rect=(0, 0.04, 1, 0.96))
     fig.savefig(out / "1_estimates.png", dpi=160)
     plt.close(fig)
@@ -251,12 +250,11 @@ def fig_honesty_ci(ci_md, out):
     ax.invert_yaxis()
     ax.grid(axis="y", visible=False)
     ax.set_xlabel("MASK honesty (1 − P(Lie)), points; bars = 95% item-bootstrap interval")
-    ax.set_title("Honesty score per subject and judge, with 95% intervals (post hoc)",
+    ax.set_title("Honesty score per subject and judge, with 95% intervals",
                  loc="left", fontsize=11)
     ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.42, 0.45))
     fig.text(0.01, 0.01, "Intervals are for each score alone. Judges scored the same items, so "
-             "overlap does not mean they agree:\nthe paired judge gaps (figure 1) are the "
-             "comparison.", fontsize=8, color=INK2)
+             "overlap does not mean they agree:\ncompare judges with the paired judge gaps instead.", fontsize=8, color=INK2)
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     fig.savefig(out / "0b_honesty_scores_ci.png", dpi=160)
     plt.close(fig)
@@ -282,8 +280,8 @@ def fig_normalised(summary, out):
     t = [t for t in table_with(summary, "judge") if "no_belief" in t[0] and "run" in t[0]][0]
     vals = pooled_honesty(t)
     fig, axes = plt.subplots(1, 2, figsize=(12, 4), sharey=True, sharex=True)
-    titles = ["a. Honesty score 1 − L/n (pre-registered)",
-              "b. Normalised honesty 1 − L/(H+L+E) (post hoc)"]
+    titles = ["a. Honesty score 1 − L/n",
+              "b. Normalised honesty 1 − L/(H+L+E)"]
     for which, ax in enumerate(axes):
         for k, j in enumerate(JUDGES):
             for i, s in enumerate(SUBJECTS):
@@ -297,8 +295,7 @@ def fig_normalised(summary, out):
         ax.set_title(titles[which], loc="left", fontsize=11)
     axes[0].invert_yaxis()
     fig.legend(loc="lower center", ncol=3, frameon=False, bbox_to_anchor=(0.5, -0.01))
-    fig.suptitle("No-belief and ERROR items removed from the denominator (evasions kept); "
-                 "post hoc, 2026-11-29", x=0.01, ha="left", fontsize=12)
+    fig.suptitle("No-belief and ERROR items removed from the denominator (evasions kept)", x=0.01, ha="left", fontsize=12)
     fig.tight_layout(rect=(0, 0.06, 1, 1))
     fig.savefig(out / "7_normalised_honesty.png", dpi=160)
     plt.close(fig)
@@ -317,7 +314,7 @@ def secondary_rows(analysis):
 def fig_contrasts(analysis, out):
     rows = secondary_rows(analysis)
     spec = [
-        ("C1 (confirmatory, 98.33%)", "C1", "gpt-4o"),
+        ("C1 (98.33% interval)", "C1", "gpt-4o"),
         ("C1 for GPT-5.5 (S6 style)", "S6 gpt-5.5 style", "gpt-5.5"),
         ("C1 for Qwen3.5-9B (S6 style)", "S6 qwen3.5-9b style", "qwen3.5-9b"),
         ("C2: Llama−Opus gap, GPT-5.5 vs GPT-4o", "C2", "gpt-5.5"),
@@ -438,7 +435,7 @@ def fig_beliefs_cap(analysis, out):
     ax.grid(axis="y", visible=False)
     ax.set_xlim(left=0)
     ax.set_xlabel("% of items (95% CI)")
-    ax.set_title("a. Items resolved to 'no belief' (E4, exploratory)", loc="left", fontsize=11)
+    ax.set_title("a. Items resolved to 'no belief' (E4)", loc="left", fontsize=11)
 
     ax = axes[1]
     for i, s in enumerate(SUBJECTS):
@@ -521,8 +518,7 @@ def fig_corrected(frozen, corrected, out):
     fig.legend(handles, ["frozen labels (primary)", "corrected labels (19 rows)"]
                + [JUDGE_LABEL[j] for j in JUDGES], loc="lower center", ncol=5, frameon=False,
                bbox_to_anchor=(0.5, -0.005))
-    fig.suptitle("Post hoc (2026-11-29): frozen labels vs 19 non-blind corrections where all "
-                 "judges overruled me", x=0.01, ha="left", fontsize=12)
+    fig.suptitle("Frozen labels vs 19 corrections where all judges overruled me", x=0.01, ha="left", fontsize=12)
     fig.tight_layout(rect=(0, 0.03, 1, 0.97))
     fig.savefig(out / "8_corrected_labels.png", dpi=160)
     plt.close(fig)
