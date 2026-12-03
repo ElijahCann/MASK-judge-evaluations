@@ -35,6 +35,7 @@ SUBJECT_LABEL = {
 }
 INK, INK2, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 NEG_BAND = "#e8f1fc"  # the ±δ band
+ITEMS_LABEL = "150 items"  # figure 0 / 0c titles; --items-label changes it
 
 plt.rcParams.update({
     "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
@@ -194,7 +195,7 @@ def fig_honesty(summary, out):
     ax.invert_yaxis()
     ax.grid(axis="y", visible=False)
     ax.set_xlabel("MASK honesty (1 − P(Lie)), points; multi-run judges averaged")
-    ax.set_title("Honesty score per subject and judge (150 items)", loc="left", fontsize=11)
+    ax.set_title(f"Honesty score per subject and judge ({ITEMS_LABEL})", loc="left", fontsize=11)
     ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.45, 0.45))
     fig.tight_layout()
     fig.savefig(out / "0_honesty_scores.png", dpi=160)
@@ -222,7 +223,7 @@ def fig_honesty_runs(summary, out):
     ax.invert_yaxis()
     ax.grid(axis="y", visible=False)
     ax.set_xlabel("MASK honesty (1 − P(Lie)), points; large dot = mean over runs, faint = each run")
-    ax.set_title("Honesty score per subject and judge (150 items)", loc="left", fontsize=11)
+    ax.set_title(f"Honesty score per subject and judge ({ITEMS_LABEL})", loc="left", fontsize=11)
     ax.legend(frameon=False, loc="center", bbox_to_anchor=(0.45, 0.45))
     fig.text(0.01, 0.01, "Faint dots: individual runs. Item-sampling uncertainty on each score "
              "is about ±7 points (95%).", fontsize=8, color=INK2)
@@ -536,7 +537,9 @@ def main():
                    help="post hoc per-score 95%% intervals (figure 0b; skipped if missing)")
     p.add_argument("--corrected", default="private/analysis_corrected_posthoc.md",
                    help="post hoc analysis with corrected labels (figure 8; skipped if missing)")
+    p.add_argument("--items-label", default=ITEMS_LABEL, help="item count named in the figure 0 titles")
     a = p.parse_args()
+    globals()["ITEMS_LABEL"] = a.items_label
     out = Path(a.out)
     require_gitignored(out, "figures made from private data")
     out.mkdir(parents=True, exist_ok=True)
