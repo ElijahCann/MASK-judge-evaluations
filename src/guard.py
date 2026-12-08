@@ -2,8 +2,10 @@
 
 Real subject answers come from private Inspect logs, and live judge outputs quote them.
 Any file that may hold either must be one git ignores, so it cannot be committed by
-accident. `require_gitignored` is called before a live judge run and before the adapter or
-the label export writes real answers. hooks/pre-commit is the second line of defence.
+accident. `require_gitignored` is called before a live judge run, before the adapter or the
+label sheets write real answers, and before any report on real judgments is written
+(analysis, summary, score_labels, posthoc_q, plots). hooks/pre-commit is the second line of
+defence.
 """
 import subprocess
 from pathlib import Path

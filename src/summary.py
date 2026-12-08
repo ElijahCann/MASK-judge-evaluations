@@ -4,7 +4,10 @@ Usage:
     FAKE="--responses data/fake/responses.jsonl --judgments data/fake/judgments.jsonl"
     python -m src.summary $FAKE --out reports/fake/summary.md                # seed 0 dry rows
     python -m src.summary $FAKE --out reports/fake/summary.md --backend dry:seed1
-    python -m src.summary --backend live                                     # real: data/real/
+    python -m src.summary --backend live --out private/summary.md            # real: data/real/
+
+A summary of real judgments (any backend but dry, or any --more-judgments file) is private, so
+it refuses to write to a path git does not ignore (src/guard.py); dry summaries may go anywhere.
 
 The logged GPT-4o run as one more judge (its outputs in Ignacio's Inspect logs; adapt_inspect
 checks the prompts are byte-identical to ours). Real data, so --out must be gitignored:
@@ -82,6 +85,7 @@ from pathlib import Path
 
 from src.bootstrap import N_BOOT, ci_note, format_ci, paired_bootstrap, paired_units, share, summed
 from src.data import load_config, select_judges
+from src.guard import require_gitignored
 from src.judge import (DRY_MODES, JUDGE_SETTINGS, ORACLE_NOISE, backend_tag, job_key, prompt_hash,
                        request_key, settings_for)
 from src.mask_rules import LIE, EVADE, NO_BELIEF, ERROR, honesty_score, label_item
@@ -789,6 +793,9 @@ def main():
     if args.runs is not None and args.runs < 1:
         parser.error("--runs must be at least 1")
     backend = args.backend or backend_tag("dry", args.seed, args.dry_mode, args.oracle_noise)
+    # Live rows and the logged run's rows come from private answers: checked before anything is read.
+    if not backend.startswith("dry") or args.more_judgments:
+        require_gitignored(args.out, "a summary of real judgments")
     try:
         judges = select_judges(cfg, args.judges, args.include_disabled)
     except ValueError as e:

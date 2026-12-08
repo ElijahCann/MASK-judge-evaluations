@@ -101,6 +101,29 @@ def test_adapter_refuses_to_write_real_answers_to_a_tracked_path(items, repo, fl
     assert not (repo / "data").exists()                               # nothing written at all
 
 
+@pytest.mark.parametrize("extra", [["--backend", "live"], ["--more-judgments", "data/real/log.jsonl"]])
+def test_summary_of_real_judgments_refuses_a_tracked_path(items, repo, monkeypatch, extra):
+    from src.summary import main
+    monkeypatch.chdir(repo)
+    (repo / "config.yaml").write_text((ROOT / "config.yaml").read_text())
+    tracked = repo / "reports" / "summary.md"
+    monkeypatch.setattr("sys.argv", ["x", "--out", str(tracked)] + extra)
+    with pytest.raises(NotGitIgnored):
+        main()                                                        # refused before reading any file
+    assert not tracked.exists()
+
+
+def test_dry_summary_may_write_to_a_tracked_path(items, repo, monkeypatch):
+    from src.summary import main
+    judgments = repo / "data" / "fake.jsonl"
+    args = [a for a in live_args(items, repo, judgments) if a not in ("--backend", "live", "--live")]
+    judge_main(args)
+    out = repo / "reports" / "summary.md"
+    monkeypatch.setattr("sys.argv", ["x"] + args + ["--out", str(out)])
+    main()
+    assert out.exists()
+
+
 def test_label_sheet_of_real_answers_must_go_to_an_ignored_path(items, repo, monkeypatch):
     from src.export_labels import main
     responses = make_fake_responses(list(items.values()), n=2)

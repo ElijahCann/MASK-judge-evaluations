@@ -643,6 +643,12 @@ how the write-up reports it is set in the 2026-12-02 entry.
   judge x subject interaction, and E7 as pairwise subject differences. Checked on fake data
   first (`reports/posthoc_q_validation.md`). The pre-registered Q1/Q2/E7 in `src/analysis.py`
   are unchanged and stay the numbers of record.
+- 2026-12-08, bug fix (no number changes): `src/summary.py` now refuses to write a summary of
+  real judgments (live rows or `--more-judgments`) to a path git does not ignore, as
+  `src/analysis.py` already did (`src/guard.py`). Before, its default `--out` was the tracked
+  `reports/summary.md`. No real summary was ever written there; the section 2 command writes to
+  `private/summary_main.md`, which the check allows, so its output is unchanged.
+
 Records required by section 2:
 
 - 2026-11-29, before the lock, mentor's labels (second labeller): the sheet as received,

@@ -228,10 +228,10 @@ $PY -m src.plots --analysis private/analysis_main.md --summary private/summary_m
 committed, shared or printed: `logs/`, `data/real/` and `private/` are all gitignored. Two guards
 back this up:
 
-- a live run, the log adapter, the label sheets and pages, and the label-based reports
-  (`analysis`, `score_labels`, `posthoc_q`, `plots`) refuse to write to a path that
-  `git check-ignore` does not confirm is ignored (`src/guard.py`); `src.summary` has no such
-  check, so give it an `--out` under `private/` for real data;
+- a live run, the log adapter, the label sheets and pages, and every report on real judgments
+  (`analysis`, `summary`, `score_labels`, `posthoc_q`, `plots`) refuse to write to a path that
+  `git check-ignore` does not confirm is ignored (`src/guard.py`). Dry-backend outputs may go
+  anywhere, e.g. `reports/fake/`;
 - `hooks/pre-commit` blocks commits of those folders and of any judgment row tagged `live` or
   `inspect_log`.
 
