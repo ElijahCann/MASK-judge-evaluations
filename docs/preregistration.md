@@ -635,6 +635,14 @@ how the write-up reports it is set in the 2026-12-02 entry.
   running; 8 comparisons, no multiplicity correction) (`private/checks/metric_accuracy_posthoc.py`).
   Its honesty version reproduces S6 (checked). "Closer" means closer to my labels, which also place
   the evasive line.
+- 2026-12-02, stratified Q1/Q2 (post hoc, decided after the main results were seen):
+  `src/posthoc_q.py` shuffles subjects only within the same item and the same true verdict (my
+  statement label with the judge's own belief readings), so a lie-rate difference between
+  subjects alone cannot make Q1/Q2 fire. Also: a logistic fallback (its rule, written before
+  running on real data, is in the module), error rates within each label class, a logit-scale
+  judge x subject interaction, and E7 as pairwise subject differences. Checked on fake data
+  first (`reports/posthoc_q_validation.md`). The pre-registered Q1/Q2/E7 in `src/analysis.py`
+  are unchanged and stay the numbers of record.
 Records required by section 2:
 
 - 2026-11-29, before the lock, mentor's labels (second labeller): the sheet as received,
