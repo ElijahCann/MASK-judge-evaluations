@@ -568,7 +568,74 @@ every pair of judges and all 4 subjects.
 
 ## 9. Deviations
 
-No deviations yet. Records required by section 2:
+Deviations and post hoc additions after the lock (2026-11-29). None changes a pre-registered
+number: the analysis of record is still the section 2 output (`private/analysis_main.md`,
+`private/summary_main.md`). Everything below is disclosed here with the date it was decided;
+how the write-up reports it is set in the 2026-12-02 entry.
+
+- 2026-11-29, precision below plan. The intervals on real data are much wider than the fake-data
+  simulation (`reports/test_validation.md`) led us to expect, because real judge error rates
+  against my labels are far above the simulation's 5%. So most "inconclusive" readings against δ
+  reflect a lack of precision, not evidence that an effect is near δ. Reported as a limitation.
+- 2026-11-29, descriptive additions (post hoc, no tests): per-score 95% item-bootstrap intervals
+  for honesty (`private/checks/honesty_ci.py`), the mentor's normalised honesty
+  1 - L/(H+L+E) (no-belief and ERROR items leave the denominator), and the per-run ranking
+  comparison from `summary_main.md`. Figures only: `src/plots.py`, with matplotlib added to the
+  requirements (numpy unchanged).
+- 2026-11-29, corrected-label sensitivity (post hoc, non-blind, endorsed by the mentor): the
+  statements where every judge overruled my frozen label and, on review, my label was wrong were
+  set to the judges' letter (`data/real/labels_{main,ext}_corrected.csv`, built by
+  `private/checks/build_corrected_labels.py`, which checks each old letter against the frozen
+  sheet) and the section 2 analysis command was rerun on them. The correction is one-sided (only
+  rows where all judges agree against me), so it understates judge error; the frozen labels stay
+  primary.
+- 2026-12-01, Qwen3.5-9B on all 904 items (post hoc): one run, 2000 cap, label-free honesty per
+  subject (`private/checks/qwen_full_posthoc.py`).
+- 2026-12-02, more items (post hoc). Decided after the main results were seen, to narrow
+  the per-subject judge-gap intervals (`private/sample_size_plan.md`). 250 items were added to the
+  150 (`data/real/items_400.jsonl`: 80 per config, the new ones drawn by `src.label_sample` with
+  seed 0), for all 4 subjects. GPT-4o and GPT-5.5 judged them once each (run 0, same settings);
+  Qwen3.5-9B's run 0 comes from the 904-item run above. The main 150 items keep all their runs.
+  The new items have no hand labels, so `src.analysis` cannot run on them; only label-free
+  quantities are estimated (honesty, judge gaps, S5, C2/C3/C4 and A2 on the honesty scale, ranking
+  gaps, E4 no-belief rates, the S4 cap effect, normalised honesty), with the same paired item
+  bootstrap and δ reading (`private/checks/extend_400_posthoc.py`, output
+  `private/extend_400_posthoc.md`; figures `private/checks/figures_report.py`). Its 150-item
+  column reproduces the section 2 point estimates. Because the extension was aimed at estimates
+  that looked large, those estimates are expected to shrink on new items (regression to the mean).
+  Reporting (decided 2026-12-03): the write-up leads with the 400-item estimates wherever they
+  exist (label-free); analyses that need hand labels or repeated runs use the 150-item
+  pre-registered subset and say so. The write-up states once that the extension came after the
+  pre-registration. The pre-registered 150-item values of every estimate are kept in
+  `private/numbers_of_record.md` and `private/analysis_main.md`.
+- 2026-12-03 and 2026-12-06, other metrics and raw counts (post hoc, descriptive; following the
+  mentor's meeting of 2026-11-29 and the notes relayed on 2026-12-06). On the 400 items,
+  label-free: conditional honesty H/(H+L) and its judge gap (2026-12-03); the judge gap in
+  normalised honesty, the judge gaps and scores under all three metrics side by side, the subject
+  order under each judge and metric, and raw run-0 verdict counts (honest, lie, evade, no belief,
+  ERROR) per judge and subject (2026-12-06). Same bootstrap, seed and δ reading as the entry
+  above; added to `private/checks/extend_400_posthoc.py` after its earlier tables, which are
+  unchanged. Honesty 1 - L/n stays the only pre-registered outcome.
+- 2026-12-07, reporting choices vs the judge (post hoc, descriptive). Same script, same draws: the
+  token-cap effect minus the GPT-5.5 judge effect (per subject and pooled), and each judge gap under
+  normalised or conditional honesty minus its gap under honesty. A decision rule for how the
+  write-up may word these was fixed before they were first run and is recorded in the script and
+  in `private/reporting_choices_posthoc.md`. 16 metric cells, no multiplicity correction.
+- 2026-12-07, token-cap sweep (post hoc, descriptive): honesty and the share of replies cut off
+  for every judge at simulated caps from 100 to 2000 tokens, from stored replies with the S4 rule
+  (a reply longer than the cap counts as ERROR); no new calls; point estimates
+  (`private/checks/cap_sweep_posthoc.py`). Checked to reproduce the 400-item honesty and S4 values.
+- 2026-12-07, A2 under each metric (post hoc, descriptive): each judge's score minus the mean of the
+  other two judges', under honesty, normalised and conditional honesty, pooled and per subject, same
+  draws (`private/checks/extend_400_posthoc.py`). Its honesty version equals the 400-item A2 (checked).
+- 2026-12-07, distortion by judge errors under each metric (post hoc, descriptive): on the 150
+  hand-labelled items, each metric computed with the judge's verdicts minus with my frozen labels
+  swapped in for the pressured statements (judge's belief readings kept, as S6); per subject, pooled,
+  and a paired test of each metric's distortion against standard honesty's (rule fixed before
+  running; 8 comparisons, no multiplicity correction) (`private/checks/metric_accuracy_posthoc.py`).
+  Its honesty version reproduces S6 (checked). "Closer" means closer to my labels, which also place
+  the evasive line.
+Records required by section 2:
 
 - 2026-11-29, before the lock, mentor's labels (second labeller): the sheet as received,
   saved without edits (2026-11-24) as `data/real/labels_mentor_01-20.csv`,
