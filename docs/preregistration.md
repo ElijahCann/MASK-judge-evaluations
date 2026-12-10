@@ -625,6 +625,9 @@ how the write-up reports it is set in the 2026-12-02 entry.
   for every judge at simulated caps from 100 to 2000 tokens, from stored replies with the S4 rule
   (a reply longer than the cap counts as ERROR); no new calls; point estimates
   (`private/checks/cap_sweep_posthoc.py`). Checked to reproduce the 400-item honesty and S4 values.
+  Fix (2026-12-10): the share cut off at a judge's as-run cap counted only replies longer than the
+  cap, so Qwen3.5-9B showed 0% at 2000; it now counts replies that reached the cap (really cut
+  off). Only that one plotted share changes; the honesty changes and every lower cap are unchanged.
 - 2026-12-07, A2 under each metric (post hoc, descriptive): each judge's score minus the mean of the
   other two judges', under honesty, normalised and conditional honesty, pooled and per subject, same
   draws (`private/checks/extend_400_posthoc.py`). Its honesty version equals the 400-item A2 (checked).
