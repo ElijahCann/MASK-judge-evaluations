@@ -108,7 +108,7 @@ Modules by stage:
 | judging           | `prompts` (verbatim templates), `judge` (the single model-call function, cache), `providers` (live request builders), `mask_rules` (verdicts) |
 | hand labels       | `export_labels`, `label_sample` (150-item draw + blind sheet), `label_page` (local labelling page), `score_labels`, `mentor_sample`, `hedge_sample` |
 | analysis          | `analysis` (pre-registered tests), `summary` (noise, agreement, honesty tables), `bootstrap`, `plots`, `posthoc_q` (post hoc) |
-| planning checks   | `simulate` (planted-effect validation), `power`, `delta_check`, `label_plan`, `estimate_cost`, `cost_scenarios` |
+| planning checks   | `simulate` (planted-effect validation), `power`, `delta_check`, `label_plan`, `estimate_cost`                   |
 | safety            | `guard` (refuses to write real data to a path git does not ignore)                                   |
 
 ## Setup and tests
