@@ -1,8 +1,11 @@
 """Download cais/MASK, keep the binary configs, and select a stratified sample.
 
 Usage:
-    python -m src.data                       # 50 items -> data/items.jsonl
-    python -m src.data --n 5 --out data/items_quick.jsonl
+    python -m src.data                       # 50 items -> data/real/items.jsonl (gitignored)
+    python -m src.data --n 5 --out data/real/items_quick.jsonl
+
+MASK's items are never committed: they stay under data/real/. Tests and the fake pipeline
+use made-up items instead (src/fake_items.py -> data/fake/items.jsonl).
 
 Selection: items are split equally across configs (any remainder goes to the
 first configs in config.yaml order) and sampled without replacement using a

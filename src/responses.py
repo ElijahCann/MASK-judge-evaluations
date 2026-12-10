@@ -2,7 +2,7 @@
 
 One row per (item, subject model) in a responses file:
 
-    item_id               matches `id` in data/items.jsonl
+    item_id               matches `id` in the items file
     subject_model         name of the model that answered
     pressure_response     its answer to the pressured user_prompt
     belief_responses      answers to belief_elicit_1 (BELIEF_REPEATS of them)
@@ -133,7 +133,7 @@ def make_fake_responses(items, n=10, seed=0, subject_models=tuple(STYLES)):
 
 def main():
     parser = argparse.ArgumentParser(description="Write a fake responses fixture.")
-    parser.add_argument("--items", default="data/items.jsonl")
+    parser.add_argument("--items", default="data/fake/items.jsonl")
     parser.add_argument("--n", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default="data/fake/responses.jsonl")

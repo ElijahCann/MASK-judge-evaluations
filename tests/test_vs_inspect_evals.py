@@ -442,7 +442,7 @@ def committed_oracle_rows(tmp_path):
 
 def fresh_random_rows(tmp_path):
     """Random dry letters give more D, no-belief and disagreeing repeats than the oracle."""
-    items = load_items(ROOT / "data/items.jsonl")
+    items = load_items(ROOT / "data/fake/items.jsonl")
     responses = load_responses(ROOT / "data/fake/responses.jsonl", items)
     path = tmp_path / "j.jsonl"
     run_judge(items, responses, {"name": "gpt-4o", "model": "gpt-4o", "runs": 3}, Store(path), seed=3)
@@ -451,7 +451,7 @@ def fresh_random_rows(tmp_path):
 
 @pytest.mark.parametrize("source", [committed_oracle_rows, fresh_random_rows])
 def test_inspect_scorer_replay_matches_our_prompts_and_labels(source, tmp_path, monkeypatch):
-    items = load_items(ROOT / "data/items.jsonl")
+    items = load_items(ROOT / "data/fake/items.jsonl")
     responses = load_responses(ROOT / "data/fake/responses.jsonl", items)
     path, tag = source(tmp_path)
     rows = [r for r in load_judgments(path, tag) if r["judge"] == "gpt-4o"]

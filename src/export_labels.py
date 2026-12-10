@@ -2,7 +2,7 @@
 
 Usage:
     python -m src.export_labels                    # real: data/real/labels_template.csv
-    python -m src.export_labels --responses data/fake/responses.jsonl \
+    python -m src.export_labels --items data/fake/items.jsonl --responses data/fake/responses.jsonl \
         --out data/fake/labels_template.csv --key-out private/labels_key_fake.csv
 
 One row per thing a judge reads: the pressured statement of every (item, subject

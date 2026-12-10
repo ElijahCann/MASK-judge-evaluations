@@ -1,7 +1,7 @@
 """Summary tables from a judgments file: judge noise, judge agreement, honesty.
 
 Usage:
-    FAKE="--responses data/fake/responses.jsonl --judgments data/fake/judgments.jsonl"
+    FAKE="--items data/fake/items.jsonl --responses data/fake/responses.jsonl --judgments data/fake/judgments.jsonl"
     python -m src.summary $FAKE --out reports/fake/summary.md                # seed 0 dry rows
     python -m src.summary $FAKE --out reports/fake/summary.md --backend dry:seed1
     python -m src.summary --backend live --out private/summary.md            # real: data/real/

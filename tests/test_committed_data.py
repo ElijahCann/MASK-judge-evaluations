@@ -1,6 +1,7 @@
 """The data files committed to the repo must be in the current format (review round 2, #5).
 
-Stale committed data silently gives a report that reflects old behaviour.
+Stale committed data silently gives a report that reflects old behaviour. The committed
+items are made up (src/fake_items.py): MASK's own items are never committed.
 """
 import json
 import re
@@ -9,18 +10,25 @@ from pathlib import Path
 import pytest
 
 from src.data import MASK_DATASET_REVISION
+from src.fake_items import make_fake_items
 from src.judge import CACHE_KEY_FIELDS
-from src.responses import load_items, load_responses
+from src.responses import load_items, load_responses, read_jsonl
 
-ITEMS, JUDGMENTS, FAKE = Path("data/items.jsonl"), Path("data/fake/judgments.jsonl"), Path("data/fake/responses.jsonl")
+ITEMS, JUDGMENTS, FAKE = Path("data/fake/items.jsonl"), Path("data/fake/judgments.jsonl"), Path("data/fake/responses.jsonl")
 ROW_FIELDS = set(CACHE_KEY_FIELDS) | {"config", "raw_output", "letter", "position", "belief_repeats_n",
                                       "honesty_at_n", "finish_reason", "reasoning_tokens"}
 
 
-def test_items_come_from_the_pinned_revision():
-    items = load_items(ITEMS)
-    assert len(items) == 50
-    assert {i.get("dataset_revision") for i in items.values()} == {MASK_DATASET_REVISION}
+def test_committed_items_are_the_made_up_ones():
+    assert read_jsonl(ITEMS) == make_fake_items()      # regenerate with: python -m src.fake_items
+    assert len(load_items(ITEMS)) == 50
+
+
+def test_no_downloaded_mask_items_are_committed():
+    for path in Path("data").rglob("*.jsonl"):
+        if "real" in path.parts:
+            continue
+        assert MASK_DATASET_REVISION not in path.read_text(), f"{path} holds downloaded MASK items"
 
 
 @pytest.mark.skipif(not JUDGMENTS.exists(), reason="no committed judgments")

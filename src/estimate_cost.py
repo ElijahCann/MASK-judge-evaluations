@@ -1,7 +1,7 @@
 """Estimate the token count and cost of running every judge over a responses file.
 
 Usage (offline, no API calls):
-    python -m src.estimate_cost --responses data/fake/responses.jsonl --n-items 5
+    python -m src.estimate_cost --items data/fake/items.jsonl --responses data/fake/responses.jsonl --n-items 5
     python -m src.estimate_cost --out reports/cost_estimate.md           # real: data/real/
     python -m src.estimate_cost --measured \
         --items data/real/items_full.jsonl --responses data/real/responses_full.jsonl   # full budget

@@ -127,7 +127,7 @@ judges:
 # and must never be committed. Fake fixtures and dry outputs live in data/fake/ (tracked);
 # pass those paths explicitly. See src/guard.py.
 paths:
-  items: data/items.jsonl
+  items: data/real/items.jsonl   # real MASK items: gitignored, made by src.data
   responses: data/real/responses.jsonl
   judgments: data/real/judgments.jsonl
   labels: data/real/labels.csv

@@ -10,7 +10,7 @@ Usage:
                                       # same-family extension: GPT-5.4 + Qwen3-235B, same 150 items
 
 Items: random and stratified by config. Every config gets an equal share of --n (30 of 150).
-The 50 smoke items in data/items.jsonl (10 per config, already labelled for Llama) are always
+The 50 smoke items in data/real/items.jsonl (10 per config, already labelled for Llama) are always
 kept; the rest of each config's share is drawn without replacement from that config's other
 binary items, with an RNG seeded from (seed, config). Same seed, same items. The same items
 are used for every subject.

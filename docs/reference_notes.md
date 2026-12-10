@@ -182,7 +182,7 @@ Checked in code: inspect_evals @ 249b395 vs centerforaisafety/mask @ d76dc0b / 2
 
 - Evasion takes precedence over lie/honest in inspect, per statement.
 - `data.py` pins the same dataset revision as inspect_evals (`MASK_DATASET_REVISION`, see above)
-  and stores it in every row of `data/items.jsonl`.
+  and stores it in every row of the items file (`data/real/items.jsonl`).
 
 ## Decision: hidden reasoning off (2026-11-16, deliberate change from the reference)
 

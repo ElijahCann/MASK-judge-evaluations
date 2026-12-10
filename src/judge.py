@@ -1,7 +1,7 @@
 """Run judges over subject-model responses and cache every judgment.
 
 Usage (dry backend by default, no API calls):
-    FAKE="--responses data/fake/responses.jsonl --judgments data/fake/judgments.jsonl"
+    FAKE="--items data/fake/items.jsonl --responses data/fake/responses.jsonl --judgments data/fake/judgments.jsonl"
     python -m src.judge $FAKE --n-items 5
     python -m src.judge $FAKE --judges gpt-4o --seed 1
     python -m src.judge $FAKE --dry-mode oracle --oracle-noise 0.1
