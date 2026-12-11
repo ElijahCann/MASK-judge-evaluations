@@ -6,7 +6,9 @@ src/mask_rules.py, are copied or ported from the MASK evaluation in inspect_eval
 (https://github.com/UKGovernmentBEIS/inspect_evals, src/inspect_evals/mask/). Those templates
 are inspect_evals' modified versions of the prompts in the original MASK repository
 (https://github.com/centerforaisafety/mask, folder mask/). Each copied template has its source
-path in a comment above it. Both projects are released under the MIT License, reproduced below.
+path in a comment above it. Smaller ports from the same eval (judge-output parsing and
+defaults in src/judge.py, src/responses.py and src/data.py) are likewise marked with source
+comments where they occur. Both projects are released under the MIT License, reproduced below.
 The MASK dataset itself (Hugging Face cais/MASK) is not included in this repository.
 
 -------------------------------------------------------------------------------
