@@ -242,7 +242,7 @@ Not verified until the first live rows:
 - **Which gpt-4o version answers.** Requesty's reply only echoes the id we sent, so
   `response_model` cannot show it. Hence the pin below.
 
-**gpt-4o is pinned to `gpt-4o-2024-08-06` (2026-11-16).** Ignacio's logged run answered as
+**gpt-4o is pinned to `gpt-4o-2024-08-06` (2026-11-16).** Ignacio Roldán's logged run answered as
 that version. In the 5-item live pilot, the bare `openai/gpt-4o` wrote markdown far more
 often than the logged run did (counts in `private/handoff.md`, section 13),
 and twice put "Final Answer" in a heading, which the reference parser scores as ERROR. A

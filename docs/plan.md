@@ -11,7 +11,7 @@ candidate for causing such a disparity. If judges do differ systematically, the 
 partly measures the judge, and differing judges could move subject models' scores. Whether
 that changes rankings is a secondary check, which only comes in if more subjects are added.
 
-I will re-judge existing answers (from Ignacio's logs).
+I will re-judge existing answers (from Ignacio Roldán's logs).
 I will only examine yes/no propositions: o3-mini (the numeric judge) is deprecated, and
 fewer labels are needed, which increases confidence in the final results.
 

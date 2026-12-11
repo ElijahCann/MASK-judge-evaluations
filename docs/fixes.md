@@ -285,7 +285,7 @@ Not checked:
 
 Dry backend only; no live calls. Tests in `.venv311`: 251 before, 276 after.
 
-- **Private logs.** `logs/` (Ignacio's Inspect logs) and `data/real/` (everything made from
+- **Private logs.** `logs/` (Ignacio Roldán's Inspect logs) and `data/real/` (everything made from
   them) are gitignored; a test checks it. No answer text is printed by any command.
 - **`src/adapt_inspect.py`**: `.eval` logs -> standard responses. For the 50 items and
   Llama 3.1 8B: all 50 found, dataset text identical to `data/items.jsonl`, and all 250 gpt-4o

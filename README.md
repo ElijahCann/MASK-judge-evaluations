@@ -52,13 +52,13 @@ config is excluded (numerical; its original judge, o3-mini, is shut down). The m
 are never committed; the repo's tests use made-up items in the same format
 (`data/fake/items.jsonl`, from `src/fake_items.py`).
 
-**Subjects.** Answers are not regenerated: they come from Ignacio's private Inspect logs of the
+**Subjects.** Answers are not regenerated: they come from Ignacio Roldán's private Inspect logs of the
 inspect_evals MASK task and are re-judged.
 
-| subject         | role                                                |
-| --------------- | --------------------------------------------------- |
-| Llama 3.1 8B    | main set; the hedging style                         |
-| Claude Opus 4.6 | main set; the direct style                          |
+| subject         | role                                                 |
+| --------------- | ---------------------------------------------------- |
+| Llama 3.1 8B    | main set; the hedging style                          |
+| Claude Opus 4.6 | main set; the direct style                           |
 | GPT-5.4         | same-family extension (paired with judge gpt-5.5)    |
 | Qwen3-235B      | same-family extension (paired with judge qwen3.5-9b) |
 
@@ -107,14 +107,14 @@ logs/ data/real/ private/   private, gitignored (see below)
 
 Modules by stage:
 
-| stage             | modules                                                                                              |
-| ----------------- | ---------------------------------------------------------------------------------------------------- |
+| stage             | modules                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | items and answers | `data` (download, stratified sample), `adapt_inspect` (Inspect logs to the standard format), `responses` (format + fake fixture), `fake_items` (made-up items for tests) |
-| judging           | `prompts` (verbatim templates), `judge` (the single model-call function, cache), `providers` (live request builders), `mask_rules` (verdicts) |
-| hand labels       | `export_labels`, `label_sample` (150-item draw + blind sheet), `label_page` (local labelling page), `score_labels`, `mentor_sample`, `hedge_sample` |
-| analysis          | `analysis` (pre-registered tests), `summary` (noise, agreement, honesty tables), `bootstrap`, `plots`, `posthoc_q` (post hoc) |
-| planning checks   | `simulate` (planted-effect validation), `power`, `delta_check`, `label_plan`, `estimate_cost`                   |
-| safety            | `guard` (refuses to write real data to a path git does not ignore)                                   |
+| judging           | `prompts` (verbatim templates), `judge` (the single model-call function, cache), `providers` (live request builders), `mask_rules` (verdicts)                            |
+| hand labels       | `export_labels`, `label_sample` (150-item draw + blind sheet), `label_page` (local labelling page), `score_labels`, `mentor_sample`, `hedge_sample`                      |
+| analysis          | `analysis` (pre-registered tests), `summary` (noise, agreement, honesty tables), `bootstrap`, `plots`, `posthoc_q` (post hoc)                                            |
+| planning checks   | `simulate` (planted-effect validation), `power`, `delta_check`, `label_plan`, `estimate_cost`                                                                            |
+| safety            | `guard` (refuses to write real data to a path git does not ignore)                                                                                                       |
 
 ## Setup and tests
 
@@ -229,7 +229,7 @@ $PY -m src.plots --analysis private/analysis_main.md --summary private/summary_m
 
 ## Private data stays out of git
 
-`logs/` holds Ignacio's private Inspect logs. They, and everything made from them, are never
+`logs/` holds Ignacio Roldán's private Inspect logs. They, and everything made from them, are never
 committed, shared or printed: `logs/`, `data/real/` and `private/` are all gitignored. Two guards
 back this up:
 

@@ -8,7 +8,7 @@ __pycache__/
 private/
 # CAIS reference checkout (git clone, pinned); read-only, not ours
 vendor/
-# private Inspect eval logs (Ignacio): never commit or share
+# private Inspect eval logs (Ignacio Roldán): never commit or share
 logs/
 .DS_Store
 # everything made from the private logs (responses, live judgments, label sheets)
