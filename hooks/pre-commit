@@ -1,11 +1,13 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Blocks commits that would put private data in the repo (see src/guard.py):
 #   1. any file under logs/, data/real/ or private/ (e.g. added with `git add -f`);
 #   2. any staged .jsonl/.json file with a judgment row from a real judge or from the private logs
 #      (backend tag "live" or "inspect_log"), wherever the file is.
 # Install once per clone:  git config core.hooksPath hooks
+# Names are read NUL-separated (-z) so that spaces, newlines and non-ASCII characters in a
+# filename reach the checks intact (no word splitting, no git quoting).
 status=0
-for file in $(git diff --cached --name-only --diff-filter=ACMR); do
+while IFS= read -r -d '' file; do
     case "$file" in
         logs/*|data/real/*|private/*)
             echo "pre-commit: $file is private data (logs/, data/real/, private/) and must not be committed" >&2
@@ -19,5 +21,5 @@ for file in $(git diff --cached --name-only --diff-filter=ACMR); do
                 status=1
             fi ;;
     esac
-done
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
 exit $status

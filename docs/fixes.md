@@ -414,3 +414,15 @@ modules it depends on. Tests in `.venv311`: 406 before, 413 after.
   `docs/plan.md` points to the prereg. Not changed: the tracked fake fixtures in `data/fake/`
   predate pinning GPT-4o and the second runs, so the README's fake `src.summary` command
   stops at "no judgments for gpt-4o"; regenerating them is left for after the lock.
+
+## Pre-commit hook: filenames with spaces or non-ASCII characters (2026-12-11)
+
+`hooks/pre-commit` looped over `$(git diff --cached --name-only)`, so the shell split names
+at spaces and git C-quoted non-ASCII names. A staged `my results.jsonl` or `résultats.jsonl`
+holding `live` / `inspect_log` judgment rows was looked up under a name that did not exist,
+showed no rows and was let through. The private-folder check still blocked such paths, but its
+message named a broken path. The hook now runs under bash and reads names NUL-separated
+(`--name-only -z`, `read -d ''`), so every name reaches both checks intact. This is not
+analysis code, so it changes no number and needs no prereg section 9 entry.
+Tests: `test_hook_blocks_live_rows_in_files_with_spaces_or_non_ascii_names`,
+`test_hook_blocks_private_folders_with_spaces_or_non_ascii_names` (both fail on the old hook).

@@ -184,6 +184,21 @@ def test_hook_blocks_live_judgment_rows_in_any_file(hooked, backend):
     assert out.returncode != 0 and "data/fake/judgments.jsonl" in out.stderr
 
 
+@pytest.mark.parametrize("path", ["data/fake/my results.jsonl", "data/fake/résultats.jsonl"])
+def test_hook_blocks_live_rows_in_files_with_spaces_or_non_ascii_names(hooked, path):
+    # Such names used to slip through: the shell split them at spaces, and git quoted
+    # non-ASCII names, so the hook looked up a file that did not exist and saw no rows.
+    out = commit(hooked, path, row("live"))
+    assert out.returncode != 0, out.stderr
+    assert git(hooked, "log", "--oneline").stdout == ""
+
+
+@pytest.mark.parametrize("path", ["private/a b.csv", "data/real/é.jsonl"])
+def test_hook_blocks_private_folders_with_spaces_or_non_ascii_names(hooked, path):
+    out = commit(hooked, path, "anything", force=True)
+    assert out.returncode != 0 and path in out.stderr
+
+
 def test_hook_lets_code_and_docs_mention_the_backend_tags(hooked):
     out = commit(hooked, "tests/test_x.py", 'row = {"backend": "live"}\n')
     assert out.returncode == 0, out.stderr
