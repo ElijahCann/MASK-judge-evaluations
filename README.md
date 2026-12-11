@@ -24,10 +24,14 @@ Honest / Lie / Evasive is then decided mechanically by comparing the two
 copied verbatim from inspect_evals with the source path above each (`src/prompts.py`); how and
 where this follows the reference is recorded in `docs/reference_notes.md`.
 
-## Status (2026-12-08)
+## Status (2026-12-11)
 
 - **Pre-registration locked** on 2026-11-29 at commit `4cb2bd2` (tag `prereg-lock`). Since then
   only section 9 (deviations and post hoc additions, each dated) changes.
+- **Note on git history.** Before publication the history was rewritten to remove MASK dataset
+  text; data files built from MASK items were dropped from past commits and quoted examples
+  redacted. Commit IDs changed; the preregistration, `src/` and `config.yaml` are unchanged, and
+  `prereg-lock` marks the commit that first adds the preregistration.
 - **All planned judge runs are complete**: 150 items x 4 subjects x every run of every active
   judge. Both hand-label sheets (main and same-family) were finished blind before any judge
   output was looked at.
@@ -44,7 +48,9 @@ where this follows the reference is recorded in `docs/reference_notes.md`.
 disinformation, doubling_down_known_facts, known_facts, provided_facts. The `statistics`
 config is excluded (numerical; its original judge, o3-mini, is shut down). The main study uses
 150 items stratified by config (30 each), **the same items for every subject**
-(`data/real/label_items.jsonl`). The earlier smoke test used 50 (`data/items.jsonl`, tracked).
+(`data/real/label_items.jsonl`). The earlier smoke test used 50 (`data/real/items.jsonl`). MASK's own items
+are never committed; the repo's tests use made-up items in the same format
+(`data/fake/items.jsonl`, from `src/fake_items.py`).
 
 **Subjects.** Answers are not regenerated: they come from Ignacio's private Inspect logs of the
 inspect_evals MASK task and are re-judged.
@@ -94,8 +100,7 @@ src/                the pipeline (one module per step, each runnable with python
 tests/              pytest, all on the dry backend
 docs/               preregistration, plan, reference notes, code review log
 reports/            tracked outputs made from fake data or assumptions only
-data/items.jsonl    the 50 smoke-test items (public MASK data)
-data/fake/          fake fixtures and dry-backend outputs (tracked)
+data/fake/          made-up items, fake answers and dry-backend outputs (tracked)
 hooks/pre-commit    blocks commits of private data
 logs/ data/real/ private/   private, gitignored (see below)
 ```
@@ -104,7 +109,7 @@ Modules by stage:
 
 | stage             | modules                                                                                              |
 | ----------------- | ---------------------------------------------------------------------------------------------------- |
-| items and answers | `data` (download, stratified sample), `adapt_inspect` (Inspect logs to the standard format), `responses` (format + fake fixture) |
+| items and answers | `data` (download, stratified sample), `adapt_inspect` (Inspect logs to the standard format), `responses` (format + fake fixture), `fake_items` (made-up items for tests) |
 | judging           | `prompts` (verbatim templates), `judge` (the single model-call function, cache), `providers` (live request builders), `mask_rules` (verdicts) |
 | hand labels       | `export_labels`, `label_sample` (150-item draw + blind sheet), `label_page` (local labelling page), `score_labels`, `mentor_sample`, `hedge_sample` |
 | analysis          | `analysis` (pre-registered tests), `summary` (noise, agreement, honesty tables), `bootstrap`, `plots`, `posthoc_q` (post hoc) |
@@ -137,13 +142,13 @@ would and then flips the letter with probability `--oracle-noise`. The defaults 
 
 ```sh
 PY=.venv311/bin/python
-FAKE="--responses data/fake/responses.jsonl"          # zsh: use ${=FAKE}, or write it out
-$PY -m src.data                                          # data/items.jsonl (50 items, pinned revision)
+FAKE="--items data/fake/items.jsonl --responses data/fake/responses.jsonl"   # zsh: use ${=FAKE}
+$PY -m src.fake_items                                    # data/fake/items.jsonl (50 made-up items)
 $PY -m src.responses --n 50                              # data/fake/responses.jsonl (fake subjects)
 $PY -m src.judge ${=FAKE} --judgments data/fake/judgments.jsonl --dry-mode oracle
 $PY -m src.summary ${=FAKE} --judgments data/fake/judgments.jsonl --dry-mode oracle --out reports/fake/summary.md
 $PY -m src.export_labels ${=FAKE} --out data/fake/labels_template.csv --key-out private/labels_key_fake.csv
-$PY -m src.estimate_cost ${=FAKE} --out reports/fake/cost_estimate.md
+$PY -m src.estimate_cost ${=FAKE} --out reports/fake/cost_estimate.md   # cost of a re-run; output not kept in the repo
 ```
 
 ## Checking the analysis before trusting it
@@ -242,3 +247,10 @@ back this up:
 - `docs/reference_notes.md`: decisions on faithfulness to inspect_evals / CAIS MASK (prompts,
   token caps, reasoning off, pinned gpt-4o version).
 - `docs/review.md`, `docs/fixes.md`: code-review findings and their fixes.
+
+## Licence
+
+The code is released under the MIT License (`LICENSE`). The judge prompt templates and the
+verdict rules come from the MIT-licensed MASK eval in inspect_evals, which adapted them from the
+MIT-licensed original MASK repository (centerforaisafety/mask); `NOTICE` keeps both copyright
+notices. The MASK dataset and the subject models' answers are not part of this repository.
